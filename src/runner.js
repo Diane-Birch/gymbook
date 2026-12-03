@@ -46,6 +46,8 @@ async function main(input) {
   const cfg = runtimeConfig;
   if (trace) trace.entry = cfg.action;
   logEvent('INFO', 'CONFIG', { action: cfg.action, bookingDate: cfg.date, todayInChina: chinaDate(),
+    daysAhead: cfg.daysAhead, fixedBookingDate: cfg.bookingDate || '(未指定)',
+    dateRule: cfg.bookingDate ? '固定日期优先' : '北京时间今天 + ' + cfg.daysAhead + ' 天', settingSources: cfg.settingSources,
     session: cfg.group?.name, preferredStart: cfg.preferredStart || '(自动选择)', venueId: cfg.venueId || '(自动选择)',
     cookieProvided: !!cfg.cookie.trim(), notify: cfg.notify, logDetail: cfg.logDetail });
   if (cfg.action === 'settings') return showConfiguration(cfg);

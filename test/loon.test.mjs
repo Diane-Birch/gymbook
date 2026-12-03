@@ -216,7 +216,7 @@ test('invalid action fails before network requests', async () => {
 test('every request has a response, full payload log, duration and matching sequence number', async () => {
   const r = await run({ name: 'remote-file.js' });
   const text = r.logs.join('\n');
-  assert.match(text, /GymBook v1\.3\.0.*BOOT/);
+  assert.match(text, /GymBook v1\.3\.1.*BOOT/);
   assert.match(text, /RUN_START/); assert.match(text, /RUN_RESULT/);
   for (let i = 1; i <= r.calls.length; i++) {
     assert(text.includes(`#${i} REQUEST `)); assert(text.includes(`#${i} RESPONSE `));
@@ -576,7 +576,7 @@ function panelInvocation(kind, edits = {}) {
 test('native settings plugin has declared bindings, remote scripts and dynamic cron/enable', () => {
   const defaults = panelDefaults();
   assert.equal(defaults.enabled, false); assert.equal(defaults.daysAhead, 0);
-  assert.equal(defaults.manualAction, '查看当前设置');
+  assert.equal(defaults.manualAction, '保存并查看设置');
   assert.equal(defaults.cronExpression, '0 8 * * *');
   const scriptBlock = settingsPlugin.split('[Script]')[1].split('[MitM]')[0];
   for (const [, key] of scriptBlock.matchAll(/\$\{(\w+)\}/g)) assert(key === 'url' || key in defaults, key);
@@ -584,7 +584,7 @@ test('native settings plugin has declared bindings, remote scripts and dynamic c
   assert.equal(entries.length, 3);
   for (const entry of entries) {
     assert.match(entry, /debug=true/);
-    assert.match(entry, /script\("https:\/\/raw.githubusercontent.com\/Diane-Birch\/gymbook\/main\/gymbook.js\?v=1.3.0"/);
+    assert.match(entry, /script\("https:\/\/raw.githubusercontent.com\/Diane-Birch\/gymbook\/main\/gymbook.js\?v=1.3.1"/);
   }
   const cron = entries.find(l => l.startsWith('cron'));
   assert.match(cron, /^cron \$\{cronExpression\}/);
@@ -593,12 +593,13 @@ test('native settings plugin has declared bindings, remote scripts and dynamic c
   assert(!('cookie' in defaults));
 });
 
-test('native panel previews date and entry time without Cookie or school requests', async () => {
+test('native panel saves and previews date and entry time without Cookie or school requests', async () => {
   const r = await run({ rawArgument: panelInvocation('generic', { preferredStart: '20:16', daysAhead: 1 }) });
   assert.equal(r.calls.length, 0); assert.match(r.result.title, /当前预约设置/);
   assert.match(r.result.content, /2026-12-04/); assert.match(r.result.content, /20:16/);
   assert.match(r.result.content, /尚未获取/);
-  assert(!r.storage.has(PREFIX + 'remoteSettings'));
+  assert.equal(settings(r).daysAhead, 1); assert.equal(settings(r).preferredStart, '20:16');
+  assert(!settings(r).cookie); assert.match(r.result.title, /已保存/);
 });
 
 test('native query uses displayed fields and captured Cookie without persisting stale settings', async () => {
@@ -654,4 +655,87 @@ test('invalid native entry times and mismatched sessions stop before network', a
     const r = await run({ rawArgument: panelInvocation('generic', { manualAction: '立即预约', ...edits }) });
     assert.equal(r.calls.length, 0); assert.match(r.logs.join('\n'), /RUN_ERROR/);
   }
+});
+
+test('saving two days ahead makes legacy query, booking and standalone runs use Dec 5', async () => {
+  for (const rawArgument of [{ action: 'query' }, { action: 'book' }, null]) {
+    const captured = await run({ httpContext: bookingPage() });
+    const old = await run({ storage: captured.storage, rawArgument: { action: 'query' } });
+    assert.match(old.result.content, /2026-12-03/);
+    const saved = await run({ storage: old.storage, rawArgument: panelInvocation('generic', { daysAhead: 2 }) });
+    assert.equal(saved.calls.length, 0); assert.match(saved.result.content, /2026-12-05/);
+    const next = await run({ storage: saved.storage, rawArgument, now: '2026-12-03T11:25:00Z' });
+    assert.match(next.result.content, /2026-12-05/);
+    assert.match(next.logs.join('\n'), /本机已保存的插件设置/);
+    assert.match(next.logs.join('\n'), /北京时间今天 \+ 2 天/);
+    if (rawArgument?.action === 'query') assert.equal(writes(next).length, 0);
+    else assert.equal(writes(next)[0].body.cdjysjdDTO[0].kssj, '2026-12-05 20:14');
+  }
+});
+
+test('saved offsets roll every day and clearing a fixed date takes effect for old tasks', async () => {
+  const old = await run({ args: { action: 'setup', bookingDate: '2026-12-09', daysAhead: 0 } });
+  const saved = await run({ storage: old.storage, rawArgument: panelInvocation('generic', { daysAhead: 2, bookingDate: null }) });
+  assert.equal(settings(saved).bookingDate, '');
+  const tomorrow = await run({ storage: saved.storage, rawArgument: { action: 'query' }, now: '2026-12-04T01:00:00Z' });
+  assert.match(tomorrow.result.content, /2026-12-06/);
+});
+
+test('panel save preserves Cookie, capture revision, session and duplicate journals', async () => {
+  const captured = await run({ httpContext: bookingPage() });
+  const booked = await run({ storage: captured.storage, rawArgument: { action: 'book' } });
+  const beforeSettings = settings(booked), beforeHistory = JSON.stringify(records(booked));
+  const beforeSession = booked.storage.get(PREFIX + 'session');
+  const saved = await run({ storage: booked.storage, rawArgument: panelInvocation('generic', { daysAhead: 2 }) });
+  assert.equal(settings(saved).cookie, beforeSettings.cookie);
+  assert.equal(settings(saved).captureRevision, beforeSettings.captureRevision);
+  assert.equal(settings(saved).capturedAt, beforeSettings.capturedAt);
+  assert.equal(saved.storage.get(PREFIX + 'session'), beforeSession);
+  assert.equal(JSON.stringify(records(saved)), beforeHistory);
+  assert(!saved.logs.join('\n').includes('page-session'));
+});
+
+test('the previous native preview choice also saves for existing installations', async () => {
+  const saved = await run({ rawArgument: panelInvocation('generic', { manualAction: '查看当前设置', daysAhead: 2 }) });
+  assert.equal(settings(saved).daysAhead, 2); assert.match(saved.result.title, /已保存/);
+  assert.equal(saved.calls.length, 0);
+});
+
+test('plain settings action remains read-only and explicit script dates override saved defaults', async () => {
+  const captured = await run({ httpContext: bookingPage() });
+  const saved = await run({ storage: captured.storage, rawArgument: panelInvocation('generic', { daysAhead: 2 }) });
+  const before = saved.storage.get(PREFIX + 'remoteSettings');
+  const preview = await run({ storage: saved.storage, rawArgument: { action: 'settings', daysAhead: 0 } });
+  assert.match(preview.result.content, /2026-12-03/); assert(!preview.result.title.includes('已保存'));
+  assert.equal(preview.storage.get(PREFIX + 'remoteSettings'), before);
+  const override = await run({ storage: saved.storage, rawArgument: { action: 'query', daysAhead: 0 } });
+  assert.match(override.result.content, /2026-12-03/); assert.match(override.logs.join('\n'), /当前任务参数/);
+});
+
+test('invalid or missing panel values never overwrite shared settings', async () => {
+  for (const edits of [{ daysAhead: -1 }, { bookingDate: '2026-12-02' }, { preferredStart: '25:00' }, { missingDays: true }]) {
+    const old = await run({ args: { action: 'setup', daysAhead: 1 } });
+    const before = old.storage.get(PREFIX + 'remoteSettings');
+    const args = panelInvocation('generic', edits);
+    if (edits.missingDays) delete args.daysAhead;
+    const r = await run({ storage: old.storage, rawArgument: args });
+    assert.equal(r.calls.length, 0); assert.equal(r.storage.get(PREFIX + 'remoteSettings'), before);
+    assert(!r.result.title.includes('已保存')); assert.match(r.logs.join('\n'), /RUN_ERROR/);
+  }
+});
+
+test('failed panel persistence never announces a successful save', async () => {
+  const old = await run({ args: { action: 'setup', daysAhead: 1 } });
+  const before = old.storage.get(PREFIX + 'remoteSettings');
+  const r = await run({ storage: old.storage, rawArgument: panelInvocation('generic', { daysAhead: 2 }),
+    failStore: key => key === PREFIX + 'remoteSettings' });
+  assert.equal(r.calls.length, 0); assert.equal(r.storage.get(PREFIX + 'remoteSettings'), before);
+  assert(!r.result.title.includes('已保存')); assert.match(r.result.content, /存储失败/);
+});
+
+test('Cookie capture after panel save retains the shared two-day booking offset', async () => {
+  const saved = await run({ rawArgument: panelInvocation('generic', { daysAhead: 2 }) });
+  const captured = await run({ storage: saved.storage, httpContext: bookingPage() });
+  const next = await run({ storage: captured.storage, rawArgument: { action: 'query' } });
+  assert.match(next.result.content, /2026-12-05/); assert.equal(settings(next).daysAhead, 2);
 });
