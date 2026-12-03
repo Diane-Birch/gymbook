@@ -48,6 +48,7 @@ async function main(input) {
   logEvent('INFO', 'CONFIG', { action: cfg.action, bookingDate: cfg.date, todayInChina: chinaDate(),
     session: cfg.group?.name, preferredStart: cfg.preferredStart || '(自动选择)', venueId: cfg.venueId || '(自动选择)',
     cookieProvided: !!cfg.cookie.trim(), notify: cfg.notify, logDetail: cfg.logDetail });
+  if (cfg.action === 'settings') return showConfiguration(cfg);
   if (cfg.action === 'setup') return saveConfiguration(cfg);
   const { account, saveSession } = sessionState(cfg.cookie);
   logEvent('INFO', 'COOKIE_FIELDS', { hasSid: !!account.cookies.sid, hasBpmSid: !!account.cookies.BPM_SID });

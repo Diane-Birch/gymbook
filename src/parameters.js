@@ -1,5 +1,6 @@
 const SETTINGS_KEY = PREFIX + 'remoteSettings';
 const SETTING_KEYS = ['cookie', 'daysAhead', 'bookingDate', 'session', 'preferredStart', 'venueId', 'phone', 'notify', 'logDetail'];
+const PANEL_ACTIONS = { '查看当前设置': 'settings', '查询名额': 'query', '立即预约': 'book', '查看预约记录': 'history', '查看接口日志': 'logs' };
 function readArguments() {
   let a = typeof $argument === 'undefined' ? {} : $argument;
   if (a == null || (typeof a === 'string' && !a.trim())) return {};
@@ -10,12 +11,18 @@ function readArguments() {
     catch { throw new Error('参数格式错误。请填写 JSON，例如 {"action":"query","cookie":"sid=你的值; BPM_SID=你的值"}。'); }
   }
   must(a && typeof a === 'object' && !Array.isArray(a), '脚本参数必须是 JSON 对象。');
-  must(Object.keys(a).every(key => key === 'action' || SETTING_KEYS.includes(key)), '存在不支持的参数字段，请按 README 检查字段拼写。');
+  must(Object.keys(a).every(key => key === 'action' || key === 'manualAction' || SETTING_KEYS.includes(key)), '存在不支持的参数字段，请按 README 检查字段拼写。');
+  if (Object.prototype.hasOwnProperty.call(a, 'manualAction')) {
+    must(!Object.prototype.hasOwnProperty.call(a, 'action'), '手动操作和 action 不能同时设置。');
+    must(typeof a.manualAction === 'string' && Object.prototype.hasOwnProperty.call(PANEL_ACTIONS, a.manualAction), '请选择有效的手动操作。');
+    const { manualAction, ...values } = a;
+    a = { ...values, action: PANEL_ACTIONS[manualAction] };
+  }
   return a;
 }
 function configuration(input) {
   const action = input.action === undefined ? 'book' : input.action;
-  must(['query', 'book', 'history', 'setup', 'logs'].includes(action), 'action 应为 book、query、history、logs 或 setup。');
+  must(['query', 'book', 'history', 'setup', 'logs', 'settings'].includes(action), 'action 应为 book、query、history、logs、settings 或 setup。');
   const stored = readJSON(SETTINGS_KEY, {});
   must(stored && typeof stored === 'object' && !Array.isArray(stored), '本地配置格式异常，请检查 Loon 持久化存储。');
   const a = {};
@@ -40,8 +47,11 @@ function configuration(input) {
   const cfg = { cookie: String(a.cookie || ''), action, date, group, daysAhead, bookingDate, preferredStart,
     venueId: String(a.venueId || '').trim(), phone: String(a.phone || '').trim(), notify: a.notify !== false && a.notify !== 'false',
     logDetail: a.logDetail === '摘要' ? '摘要' : '完整' };
-  must(cfg.cookie.trim(), '凭证不能为空。请开启自动获取规则后登录并打开学校预约页面；也可在脚本参数填写 cookie 或运行 action=setup 保存。');
+  if (action !== 'settings') must(cfg.cookie.trim(), '凭证不能为空。请开启自动获取规则后登录并打开学校预约页面；也可在脚本参数填写 cookie 或运行 action=setup 保存。');
   return cfg;
+}
+function showConfiguration(cfg) {
+  finish('当前预约设置', `预约日期：${cfg.date}（北京时间）\n场次：${cfg.group.name} ${cfg.group.start}-${cfg.group.end}\n入场时间：${cfg.preferredStart || '自动选择未开始的首个可用点'}\n场地：${cfg.venueId || '仅一个场地时自动选择'}\n学校 Cookie：${cfg.cookie.trim() ? '本机已保存或已提供，是否有效需运行查询确认' : '尚未获取，请登录并打开学校预约表单'}\n定时执行时间和开关请以插件详情为准。\n本次仅查看设置，没有访问学校或提交预约。`);
 }
 function saveConfiguration(cfg) {
   rememberSecret(cfg.cookie);

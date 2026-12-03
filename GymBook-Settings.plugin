@@ -1,0 +1,28 @@
+#!name = GymBook · 预约设置
+#!desc = v1.3.0 在本页调整预约日期和入场时间，保存后生效。所有任务共用远程 gymbook.js；打开学校预约表单自动更新 Cookie。使用本插件时请停用原 GymBook.list 订阅和旧预约插件，核对设置后开启定时预约。
+#!author = GymBook
+#!homepage = https://github.com/Diane-Birch/gymbook
+#!loon_version = 3.5.1(983)
+#!date = 2026-12-03
+#!tag = 工具,预约
+
+[Argument]
+enabled = switch,false,tag=启用定时预约,desc=先检查日期和入场时间，再开启；自动获取 Cookie 不受此开关影响
+cronExpression = input,"0 8 * * *",tag=每天执行时间（Cron）,desc=分 时 日 月 周；每天08:00填0 8 * * *；07:30填30 7 * * *；按设备时区执行
+daysAhead = input,0,type=number,tag=预约几天后,desc=0为当天；1为明天；按北京时间计算；范围0至90
+bookingDate = input,"",tag=固定预约日期（可留空）,desc=YYYY-MM-DD；填写后优先于预约几天后；每天滚动预约请留空
+session = select,"晚间","上午","午后","下午","傍晚",tag=预约场次,desc=上午10:20至12:00；午后14至16；下午16至18；傍晚18至20；晚间20至21:50
+preferredStart = input,"",tag=具体入场时间（可留空）,desc=例如20:20；仅预约学校提供的该起点且必须属于所选场次；留空自动选择未开始的首个可用点
+venueId = input,"",tag=场地编号（可留空）,desc=只有一个场地时自动选择；多个场地时先查询获取编号
+phone = input,"",tag=手机号（可留空）,desc=默认使用学校账号的联系方式
+notify = switch,true,tag=结果通知,desc=预约和查询的结果通知；日志始终保留
+logDetail = select,"完整","摘要",tag=接口日志,desc=完整模式记录请求和响应并隐藏凭证；摘要模式保留接口状态与结果
+manualAction = select,"查看当前设置","查询名额","立即预约","查看预约记录","查看接口日志",tag=手动操作,desc=选择后运行本插件的“运行所选操作”脚本；仅“立即预约”会提交申请；不影响定时任务
+
+[Script]
+response if ${url} ~= /^https:\/\/xg\.swfu\.edu\.cn\/ydxg\/api\/yl-ground-facilities\/openapi\/[A-Za-z0-9_-]+\/getInitDataSource(?:\?|$)/ then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.3.0", `{"action":"capture"}`) with tag="GymBook · 自动更新 Cookie", requires_body=true, timeout=10, debug=true
+cron ${cronExpression} then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.3.0", {${daysAhead}, ${bookingDate}, ${session}, ${preferredStart}, ${venueId}, ${phone}, ${notify}, ${logDetail}}) with enable=${enabled}, tag="GymBook · 定时预约", timeout=420, debug=true
+generic then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.3.0", {${manualAction}, ${daysAhead}, ${bookingDate}, ${session}, ${preferredStart}, ${venueId}, ${phone}, ${notify}, ${logDetail}}) with tag="GymBook · 运行所选操作", timeout=420, debug=true
+
+[MitM]
+hostname = xg.swfu.edu.cn

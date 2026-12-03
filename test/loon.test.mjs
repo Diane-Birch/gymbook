@@ -5,6 +5,7 @@ import vm from 'node:vm';
 
 const script = fs.readFileSync(new URL('../gymbook.js', import.meta.url), 'utf8');
 const subscription = fs.readFileSync(new URL('../GymBook.list', import.meta.url), 'utf8');
+const settingsPlugin = fs.readFileSync(new URL('../GymBook-Settings.plugin', import.meta.url), 'utf8');
 const ROOT = '/ydxg/';
 const PROCESS_ID = 'd0acaeca-20f1-42dc-abe9-b7883abacb66';
 const PREFIX = 'gymbook.loon.v1.';
@@ -215,7 +216,7 @@ test('invalid action fails before network requests', async () => {
 test('every request has a response, full payload log, duration and matching sequence number', async () => {
   const r = await run({ name: 'remote-file.js' });
   const text = r.logs.join('\n');
-  assert.match(text, /GymBook v1\.2\.0.*BOOT/);
+  assert.match(text, /GymBook v1\.3\.0.*BOOT/);
   assert.match(text, /RUN_START/); assert.match(text, /RUN_RESULT/);
   for (let i = 1; i <= r.calls.length; i++) {
     assert(text.includes(`#${i} REQUEST `)); assert(text.includes(`#${i} RESPONSE `));
@@ -558,4 +559,99 @@ test('auto-capture subscription rule includes the school host and response body'
 test('null HTTP globals in a Cron runtime do not switch booking into capture mode', async () => {
   const r = await run({ httpContext: { $request: null, $response: null } });
   assert.equal(writes(r).length, 3); assert.match(r.logs.join('\n'), /BOOT/);
+});
+
+function panelDefaults() {
+  const values = {};
+  for (const [, key, value] of settingsPlugin.matchAll(/^(\w+) = (?:input|select|switch),([^,\n]+),/gm)) values[key] = JSON.parse(value);
+  return values;
+}
+function panelInvocation(kind, edits = {}) {
+  const line = settingsPlugin.split('\n').find(l => l.startsWith(kind + ' '));
+  const supplied = { ...panelDefaults(), ...edits };
+  const parameters = line.match(/, \{(.+)\}\) with/)[1];
+  return Object.fromEntries([...parameters.matchAll(/\$\{(\w+)\}/g)].map(([, name]) => [name, supplied[name]]));
+}
+
+test('native settings plugin has declared bindings, remote scripts and dynamic cron/enable', () => {
+  const defaults = panelDefaults();
+  assert.equal(defaults.enabled, false); assert.equal(defaults.daysAhead, 0);
+  assert.equal(defaults.manualAction, '查看当前设置');
+  assert.equal(defaults.cronExpression, '0 8 * * *');
+  const scriptBlock = settingsPlugin.split('[Script]')[1].split('[MitM]')[0];
+  for (const [, key] of scriptBlock.matchAll(/\$\{(\w+)\}/g)) assert(key === 'url' || key in defaults, key);
+  const entries = scriptBlock.split('\n').filter(l => /^(response|cron|generic) /.test(l));
+  assert.equal(entries.length, 3);
+  for (const entry of entries) {
+    assert.match(entry, /debug=true/);
+    assert.match(entry, /script\("https:\/\/raw.githubusercontent.com\/Diane-Birch\/gymbook\/main\/gymbook.js\?v=1.3.0"/);
+  }
+  const cron = entries.find(l => l.startsWith('cron'));
+  assert.match(cron, /^cron \$\{cronExpression\}/);
+  assert.match(cron, /enable=\$\{enabled\}/);
+  assert(!cron.includes('${manualAction}'));
+  assert(!('cookie' in defaults));
+});
+
+test('native panel previews date and entry time without Cookie or school requests', async () => {
+  const r = await run({ rawArgument: panelInvocation('generic', { preferredStart: '20:16', daysAhead: 1 }) });
+  assert.equal(r.calls.length, 0); assert.match(r.result.title, /当前预约设置/);
+  assert.match(r.result.content, /2026-12-04/); assert.match(r.result.content, /20:16/);
+  assert.match(r.result.content, /尚未获取/);
+  assert(!r.storage.has(PREFIX + 'remoteSettings'));
+});
+
+test('native query uses displayed fields and captured Cookie without persisting stale settings', async () => {
+  const captured = await run({ httpContext: bookingPage() });
+  const before = captured.storage.get(PREFIX + 'remoteSettings');
+  const r = await run({ storage: captured.storage, rawArgument: panelInvocation('generic', {
+    manualAction: '查询名额', daysAhead: 1, preferredStart: '20:16', notify: false }) });
+  assert.equal(writes(r).length, 0); assert.match(r.result.title, /查询完成/);
+  assert.match(r.result.content, /2026-12-04/); assert.match(r.result.content, /20:16/);
+  assert.match(r.calls[0].request.headers.Cookie, /sid=page-session/);
+  assert.equal(r.notifications.length, 0);
+  assert.equal(r.storage.get(PREFIX + 'remoteSettings'), before);
+});
+
+test('native cron books its own settings regardless of the selected manual operation', async () => {
+  const captured = await run({ httpContext: bookingPage() });
+  captured.storage.set(PREFIX + 'remoteSettings', JSON.stringify({ ...settings(captured), daysAhead: 3, bookingDate: '2026-12-09', preferredStart: '20:14' }));
+  const args = panelInvocation('cron', { manualAction: '查看接口日志', preferredStart: '20:16', daysAhead: 0, bookingDate: null });
+  assert(!('manualAction' in args));
+  const r = await run({ storage: captured.storage, rawArgument: args });
+  assert.equal(writes(r).length, 3);
+  assert.equal(writes(r)[0].body.cdjysjdDTO[0].kssj, '2026-12-03 20:16');
+});
+
+test('native immediate booking is explicit and retains duplicate protection', async () => {
+  const captured = await run({ httpContext: bookingPage() });
+  const args = panelInvocation('generic', { manualAction: '立即预约', preferredStart: '20:16' });
+  const r = await run({ storage: captured.storage, rawArgument: args });
+  assert.equal(writes(r).length, 3);
+  const next = await run({ storage: r.storage, rawArgument: panelInvocation('cron', { preferredStart: '20:14' }) });
+  assert.equal(writes(next).length, 0); assert.match(next.result.title, /跳过重复/);
+});
+
+test('invalid or ambiguous native operations cannot fall through to booking', async () => {
+  for (const rawArgument of [
+    { ...panelInvocation('generic'), manualAction: 'invalid' },
+    { ...panelInvocation('generic'), manualAction: null },
+    { ...panelInvocation('generic'), manualAction: 'constructor' },
+    { ...panelInvocation('generic'), action: 'book' }
+  ]) {
+    const r = await run({ rawArgument });
+    assert.equal(r.calls.length, 0); assert.match(r.logs.join('\n'), /RUN_ERROR/);
+  }
+});
+
+test('native logs need no Cookie and never contact school', async () => {
+  const r = await run({ rawArgument: panelInvocation('generic', { manualAction: '查看接口日志' }) });
+  assert.equal(r.calls.length, 0); assert.match(r.result.title, /接口日志/);
+});
+
+test('invalid native entry times and mismatched sessions stop before network', async () => {
+  for (const edits of [{ preferredStart: '25:00' }, { preferredStart: '18:30', session: '晚间' }, { daysAhead: -1 }, { bookingDate: '2026-12-02' }]) {
+    const r = await run({ rawArgument: panelInvocation('generic', { manualAction: '立即预约', ...edits }) });
+    assert.equal(r.calls.length, 0); assert.match(r.logs.join('\n'), /RUN_ERROR/);
+  }
 });
