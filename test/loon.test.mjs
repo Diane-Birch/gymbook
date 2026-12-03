@@ -1,0 +1,397 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const script = fs.readFileSync(new URL('../gymbook.js', import.meta.url), 'utf8');
+const subscription = fs.readFileSync(new URL('../GymBook.list', import.meta.url), 'utf8');
+const ROOT = '/ydxg/';
+const PROCESS_ID = 'd0acaeca-20f1-42dc-abe9-b7883abacb66';
+const PREFIX = 'gymbook.loon.v1.';
+const USER = 'test-student-001';
+const writes = r => r.calls.filter(c => /saveHdcdsq$|dynamic\/save\/all$|saveProcessInfo$/.test(c.path));
+const records = (r, user = USER) => JSON.parse(r.storage.get(PREFIX + 'history.' + user) || '[]');
+async function run({ args = {}, name = 'GymBook · 立即预约', now = '2026-12-02T23:40:00Z', storage = new Map(),
+  failure, taken = false, expired = false, user = USER, advance, rejectToday = false, failStore, multipleVenues = false, rotate = false,
+  rawArgument, transform, consoleFailure = false, notificationFailure = false } = {}) {
+  let current = Date.parse(now), slotReads = 0, saved = false, submitted = false, doneCount = 0;
+  const calls = [], logs = [], notifications = [], timers = [];
+  class Clock extends Date { constructor(...a) { super(...(a.length ? a : [current])); } static now() { return current; } }
+  let resolveDone;
+  const completed = new Promise(resolve => { resolveDone = resolve; });
+  const send = method => (request, cb) => {
+    const url = new URL(request.url), path = url.pathname;
+    const body = request.body === undefined ? undefined : JSON.parse(request.body);
+    calls.push({ path, method, body, query: Object.fromEntries(url.searchParams), request });
+    if (path.endsWith(failure || '__never')) { cb('network error'); return; }
+    let json;
+    const success = data => ({ code: 200, data });
+    if (path.endsWith('tryLoginUserInfo')) json = expired ? { meta: { success: false, message: '登录失效' } } : { meta: { success: true }, data: { userId: user, tokenId: 'refreshed-test-token', userName: '测试同学' } };
+    else if (path.endsWith('getInitDataSource')) json = success({ jycdxx: [{ DM: 'venue-1', MC: '测试健身房' }, ...(multipleVenues ? [{ DM: 'venue-2', MC: '第二场地' }] : [])], dwxx: [{ dm: 'dept-1', mc: '测试学院' }], lxfs: '13800000000' });
+    else if (path.endsWith('checkOne')) json = success({ zt: '1', id: user });
+    else if (path.endsWith('bpm/rest/processes/tasks/form/json')) json = { meta: { success: true }, data: {
+      docUnid: url.searchParams.get('docUnid'), isNewDocFlag: submitted ? 'false' : 'true', isFirstNodeFlag: 'true',
+      currentNodeId: submitted ? 'T10002' : 'T10001', currentNodeName: submitted ? '班主任审批' : '申请', appId: 'xgxt', applyLimitMsg: '',
+      nextNodeConfig: JSON.stringify([{ NODEID: 'T10002', NODENAME: '班主任审批', GatewayType_DefaultChecked: 'true' }]) } };
+    else if (path.endsWith('getProcessFormParams')) json = success({ processInfo: { lcid: PROCESS_ID, lctxxz: '<p>测试学校场馆使用须知。</p>' },
+      processApplyInfo: { lcid: PROCESS_ID, stsqzjid: 'business-' + url.searchParams.get('lcsqid'), lcsqid: url.searchParams.get('lcsqid'),
+        sqrid: user, sqdxid: user, sqdxsszz: 'dept-1', sqdxdm: 'stu', pcid: null }, jdInfo: { jdid: 'form-node-1' }, rwid: null });
+    else if (path.endsWith('getSfxzByCdid')) json = success(true);
+    else if (path.endsWith('getCdkfsjdBySysj')) { slotReads++; json = success([
+      { value: 'slot-1', label: '20:14-20:15', disabled: taken && slotReads > 1 },
+      { value: 'slot-2', label: '20:16-20:17', disabled: false }]); }
+    else if (path.endsWith('checkApplyLimit')) json = success(rejectToday ? { code: 1, msg: '学校不开放当天申请' } : { code: 0 });
+    else if (path.endsWith('getNextNodeInfo')) { if (advance) current = Date.parse(advance); json = success([{ value: 'teacher-1', label: '班主任审批' }]); }
+    else if (path.endsWith('saveHdcdsq')) { saved = true; json = success(1); }
+    else if (path.endsWith('dynamic/save/all')) json = success(0);
+    else if (path.endsWith('saveProcessInfo')) { submitted = true; json = success({ code: 0, msg: '已受理' }); }
+    else if (path.endsWith('getHdcdsqxxByPkid')) json = success(saved ? { pkid: 'test-business' } : null);
+    else throw new Error('Unexpected API: ' + path);
+    const reply = { status: 200, headers: rotate ? { 'Set-Cookie': 'sid=rotated-test; Path=/; Expires=Thu, 03 Dec 2037 00:00:00 GMT, BPM_SID=rotated-bpm; Path=/' } : {}, body: JSON.stringify(json) };
+    if (transform) transform(path, reply);
+    cb(null, { status: reply.status, headers: reply.headers }, reply.body);
+  };
+  const ctx = vm.createContext({ Date: Clock, $argument: rawArgument === undefined ? { cookie: 'sid=test-session; BPM_SID=test-bpm', ...args } : rawArgument, $script: { name },
+    $httpClient: { get: send('GET'), post: send('POST') },
+    $persistentStore: { read: key => storage.get(key), write: (value, key) => {
+      if (failStore?.(key, value)) return false;
+      if (value == null) storage.delete(key); else storage.set(key, value); return true;
+    } },
+    $notification: { post: (...args) => { if (notificationFailure) throw new Error('notification unavailable'); notifications.push(args); } },
+    console: { log: text => { if (consoleFailure) throw new Error('console unavailable'); logs.push(text); } },
+    setTimeout: fn => { timers.push(fn); return timers.length; },
+    $done: result => { doneCount++; resolveDone(result); }
+  });
+  vm.runInContext(script, ctx);
+  const watchdog = setTimeout(() => resolveDone({ title: 'HARNESS TIMEOUT' }), 2000);
+  const result = await completed; clearTimeout(watchdog);
+  assert.notEqual(result.title, 'HARNESS TIMEOUT');
+  assert.equal(doneCount, 1);
+  for (const callback of timers) callback();
+  assert.equal(doneCount, 1);
+  return { result, calls, storage, logs, notifications };
+}
+
+test('single JS has no external dependencies and subscription uses only this JS', () => {
+  assert(!/\bimport\s|\bnew URL\(|\bAbortSignal\.|\brequire\(/.test(script));
+  const entries = subscription.split('\n').filter(l => /^(?:generic|cron) /.test(l));
+  assert.equal(entries.length, 4);
+  for (const entry of entries) {
+    assert.match(entry, /debug=true/);
+    assert.match(entry, /https:\/\/raw.githubusercontent.com\/Diane-Birch\/gymbook\/main\/gymbook.js/);
+  }
+});
+
+test('omitted daysAhead books today in China, with a complete ordered submission chain', async () => {
+  const r = await run();
+  assert.match(r.result.title, /预约申请已提交/);
+  const w = writes(r); assert.equal(w.length, 3);
+  assert.match(w[0].path, /saveHdcdsq$/); assert.match(w[1].path, /dynamic\/save\/all$/); assert.match(w[2].path, /saveProcessInfo$/);
+  assert.equal(w[0].body.cdjysjdDTO[0].kssj, '2026-12-03 20:14');
+  assert.equal(w[0].body.kfsjs, '2026-12-03T04:00:00.000Z');
+  assert.equal(w[0].body.pkid, w[2].body.processApplyInfo.stsqzjid);
+  assert.equal(w[0].body.lcslid, w[1].body.lcslid);
+  assert.equal(w[1].body.lcslid, w[2].body.bpmApplyInfo.docUnid);
+  assert.equal(w[2].body.bpmApplyInfo.nextUserList, 'teacher-1$T10002');
+  assert.equal(w[0].request.headers.Authorization, 'refreshed-test-token');
+  assert.equal(records(r)[0].state, 'submitted');
+  for (const c of r.calls) {
+    assert(c.request.url.startsWith('https://xg.swfu.edu.cn' + ROOT));
+    assert.equal(c.request['auto-redirect'], false); assert.equal(c.request.insecure, false);
+  }
+});
+test('numeric/string zero and empty/null values all use today', async () => {
+  for (const daysAhead of [0, '0', '', null]) {
+    const r = await run({ args: { daysAhead } });
+    assert.equal(writes(r)[0].body.cdjysjdDTO[0].kssj, '2026-12-03 20:14');
+  }
+});
+test('explicit offset one remains tomorrow', async () => {
+  const r = await run({ args: { daysAhead: 1 } });
+  assert.equal(writes(r)[0].body.cdjysjdDTO[0].kssj, '2026-12-04 20:14');
+});
+test('fixed today is accepted and fixed future date overrides zero', async () => {
+  for (const bookingDate of ['2026-12-03', '2026-12-08']) {
+    const r = await run({ args: { daysAhead: 0, bookingDate } });
+    assert.equal(writes(r)[0].body.cdjysjdDTO[0].kssj, bookingDate + ' 20:14');
+  }
+});
+test('negative/fractional/over-limit offsets and invalid/past dates fail before networking', async () => {
+  for (const args of [{ daysAhead: -1 }, { daysAhead: 0.5 }, { daysAhead: 91 }, { bookingDate: '2026-12-02' }, { bookingDate: '2026-02-30' }]) {
+    const r = await run({ args }); assert.equal(r.calls.length, 0);
+  }
+});
+test('China midnight changes the default date independently of host timezone', async () => {
+  const before = await run({ now: '2026-12-02T15:59:59Z', args: { action: 'query' }, name: 'GymBook · 查询' });
+  const after = await run({ now: '2026-12-02T16:00:00Z', args: { action: 'query' }, name: 'GymBook · 查询' });
+  assert.match(before.result.content, /2026-12-02/); assert.match(after.result.content, /2026-12-03/);
+});
+test('same-day automatic selection skips started appointments', async () => {
+  const r = await run({ now: '2026-12-03T12:15:00Z' });
+  assert.equal(writes(r)[0].body.cdjysjdDTO[0].kssj, '2026-12-03 20:16');
+});
+test('specific appointment at its starting minute is skipped without fallback', async () => {
+  const r = await run({ now: '2026-12-03T12:14:00Z', args: { preferredStart: '20:14' } });
+  assert.equal(writes(r).length, 0); assert.match(r.result.title, /暂无/);
+});
+test('late-night run with no remaining appointment does not switch to tomorrow', async () => {
+  const r = await run({ now: '2026-12-03T15:40:00Z' });
+  assert.equal(writes(r).length, 0); assert.match(r.result.content, /2026-12-03/);
+  assert(!r.result.content.includes('2026-12-04'));
+});
+test('appointment expiring during preflight is stopped before any remote write', async () => {
+  const r = await run({ now: '2026-12-03T12:13:50Z', advance: '2026-12-03T12:14:01Z' });
+  assert.equal(writes(r).length, 0); assert.match(r.result.content, /已开始或已过期/);
+});
+test('school same-day restriction is respected and stops submission', async () => {
+  const r = await run({ rejectToday: true });
+  assert.equal(writes(r).length, 0); assert.match(r.result.content, /学校不开放当天申请/);
+});
+test('query stays non-submitting and includes live notice', async () => {
+  const r = await run({ args: { action: 'query' }, name: 'GymBook · 查询' });
+  assert.equal(writes(r).length, 0); assert.match(r.result.content, /测试学校场馆使用须知/);
+});
+test('old storage keys and submitted history continue to block duplicates', async () => {
+  const first = await run();
+  const second = await run({ storage: first.storage, args: { preferredStart: '20:16' }, name: 'GymBook · 定时预约' });
+  assert.equal(writes(second).length, 0); assert.match(second.result.title, /跳过重复/);
+  assert.equal(records(second).length, 1);
+});
+test('failure at each write stage is journaled and never blindly retried', async () => {
+  for (const failure of ['saveHdcdsq', 'dynamic/save/all', 'saveProcessInfo']) {
+    const first = await run({ failure });
+    assert.equal(records(first)[0].state, 'uncertain');
+    const retry = await run({ storage: first.storage });
+    assert.equal(writes(retry).length, 0); assert.match(retry.result.title, /待核对/);
+  }
+});
+test('expired cookie is rejected before creating a context', async () => {
+  const r = await run({ expired: true });
+  assert.equal(r.calls.length, 1); assert.match(r.result.title, /更新 Cookie/);
+});
+test('slot taken during preflight makes zero remote writes', async () => {
+  const r = await run({ taken: true });
+  assert.equal(writes(r).length, 0); assert.match(r.result.content, /不可用/);
+});
+test('local persistence failure prevents first remote write', async () => {
+  const r = await run({ failStore: (key, value) => key.includes('history.') && value?.includes('"saving"') });
+  assert.equal(writes(r).length, 0); assert.match(r.result.content, /存储失败/);
+});
+test('account change uses an independent history', async () => {
+  const first = await run();
+  const other = await run({ storage: first.storage, user: 'second-student', args: { cookie: 'sid=second-session' } });
+  assert.equal(writes(other).length, 3); assert.equal(records(other).length, 1); assert.equal(records(other, 'second-student').length, 1);
+});
+test('rotated cookie is reused on the next invocation', async () => {
+  const first = await run({ rotate: true });
+  const next = await run({ storage: first.storage, args: { action: 'query' }, name: 'GymBook · 查询' });
+  assert.match(next.calls[0].request.headers.Cookie, /sid=rotated-test/);
+  assert.match(next.calls[0].request.headers.Cookie, /BPM_SID=rotated-bpm/);
+});
+test('multiple venues require a selection', async () => {
+  const r = await run({ multipleVenues: true });
+  assert.equal(writes(r).length, 0); assert.match(r.result.content, /venue-2/);
+});
+test('default action is book regardless of script name; notification switch works', async () => {
+  const r = await run({ name: 'gymbook.js', args: { notify: false } });
+  assert.equal(writes(r).length, 3); assert.equal(r.notifications.length, 0);
+});
+
+test('explicit query cannot be changed by a booking tag', async () => {
+  const r = await run({ name: 'GymBook · 立即预约', args: { action: 'query' } });
+  assert.equal(writes(r).length, 0); assert.match(r.result.title, /查询完成/);
+});
+
+test('explicit booking cannot be changed by a query tag', async () => {
+  const r = await run({ name: 'GymBook · 查询', args: { action: 'book' } });
+  assert.equal(writes(r).length, 3);
+});
+
+test('invalid action fails before network requests', async () => {
+  const r = await run({ args: { action: 'boook' } });
+  assert.equal(r.calls.length, 0); assert.match(r.logs.join('\n'), /RUN_ERROR/);
+});
+
+test('every request has a response, full payload log, duration and matching sequence number', async () => {
+  const r = await run({ name: 'remote-file.js' });
+  const text = r.logs.join('\n');
+  assert.match(text, /GymBook v1\.1\.0.*BOOT/);
+  assert.match(text, /RUN_START/); assert.match(text, /RUN_RESULT/);
+  for (let i = 1; i <= r.calls.length; i++) {
+    assert(text.includes(`#${i} REQUEST `)); assert(text.includes(`#${i} RESPONSE `));
+    assert(text.includes(`#${i} REQUEST_BODY`)); assert(text.includes(`#${i} RESPONSE_BODY`));
+  }
+  assert.match(text, /"elapsedMs":/);
+  assert.match(text, /"writeRequestCount": 3/);
+  assert.match(text, /提交审批流程/);
+});
+test('diagnostics never expose Cookie, JWT, rotated sessions or phone numbers', async () => {
+  const r = await run({ rotate: true });
+  const logs = r.logs.join('\n') + [...r.storage.entries()].filter(([k]) => k.includes('.trace.')).map(([,v]) => v).join('');
+  for (const secret of ['test-session', 'test-bpm', 'refreshed-test-token', 'rotated-test', 'rotated-bpm', '13800000000']) assert(!logs.includes(secret), secret);
+  // Logging must not mutate the request sent to the school.
+  assert.equal(writes(r)[0].body.lxfs, '13800000000');
+  assert.equal(writes(r)[0].request.headers.Authorization, 'refreshed-test-token');
+  assert.match(logs, /"hasSid": true/);
+  assert.match(logs, /"hasBpmSid": true/);
+  assert(logs.includes(PROCESS_ID));
+});
+test('school login session IDs and identity fields are hidden in logs and cache', async () => {
+  const r = await run({ transform: (path, reply) => {
+    if (path.endsWith('tryLoginUserInfo')) {
+      const json = JSON.parse(reply.body);
+      Object.assign(json.data, { sessionId: 'private-session-123', authorization: 'private-auth-456',
+        idcard: 'private-idcard', studentJobNumber: 'private-student-number', email: 'private@example.com' });
+      reply.body = JSON.stringify(json);
+    }
+  } });
+  const logs = r.logs.join('\n') + [...r.storage.entries()].filter(([k]) => k.includes('.trace.')).map(([, v]) => v).join('');
+  for (const secret of ['private-session-123', 'private-auth-456', 'private-idcard', 'private-student-number', 'private@example.com']) assert(!logs.includes(secret));
+  assert.equal(writes(r).length, 3);
+});
+
+test('invalid config produces a startup log and explicit error despite zero requests', async () => {
+  const r = await run({ args: { daysAhead: -1 } });
+  assert.equal(r.calls.length, 0);
+  assert.match(r.logs.join('\n'), /BOOT/); assert.match(r.logs.join('\n'), /RUN_ERROR/);
+  assert.match(r.logs.join('\n'), /"requestCount": 0/);
+});
+test('network error records exact interface and preserves duplicate protection', async () => {
+  const r = await run({ failure: 'saveProcessInfo' });
+  const text = r.logs.join('\n');
+  assert.match(text, /NETWORK_ERROR 提交审批流程/);
+  assert.match(text, /network error/); assert.match(text, /结果待核对/);
+  assert.equal(records(r)[0].state, 'uncertain');
+});
+test('HTTP 302 and non-JSON responses are visible in logs without following redirects', async () => {
+  for (const status of [302, 200]) {
+    const r = await run({ transform: (path, reply) => { reply.status = status; reply.body = '<html>Login required</html>'; } });
+    assert.equal(writes(r).length, 0);
+    assert.match(r.logs.join('\n'), new RegExp('"status": ' + status));
+    assert.match(r.logs.join('\n'), /"json": false/);
+    assert.match(r.logs.join('\n'), /Login required/);
+  }
+});
+test('business rejection code/message is logged even when HTTP is 200', async () => {
+  const r = await run({ rejectToday: true });
+  assert.equal(writes(r).length, 0);
+  assert.match(r.logs.join('\n'), /"businessCode": 1/);
+  assert.match(r.logs.join('\n'), /学校不开放当天申请/);
+});
+test('API acceptance without saved booking is reported as needing verification', async () => {
+  const r = await run({ transform: (path, reply) => {
+    if (path.endsWith('getHdcdsqxxByPkid')) reply.body = JSON.stringify({ code: 200, data: null });
+  } });
+  assert.equal(writes(r).length, 3);
+  assert.match(r.result.title, /状态待核对/);
+  assert.equal(records(r)[0].state, 'submitted');
+});
+test('logs entry reads retained logs without Cookie or contacting school and does not replace them', async () => {
+  const r = await run({ args: { cookie: '' } });
+  const index = r.storage.get(PREFIX + 'traceIndex');
+  const view = await run({ storage: r.storage, args: { cookie: '', action: 'logs' }, name: 'anything' });
+  assert.equal(view.calls.length, 0);
+  assert.match(view.logs.join('\n'), /凭证不能为空/);
+  assert.equal(view.storage.get(PREFIX + 'traceIndex'), index);
+});
+test('recent log cache retains only three runs and leaves booking journals intact', async () => {
+  let r = await run();
+  for (let i = 0; i < 4; i++) r = await run({ storage: r.storage, args: { action: 'query' } });
+  assert.equal(JSON.parse(r.storage.get(PREFIX + 'traceIndex')).length, 3);
+  assert.equal([...r.storage.keys()].filter(k => k.includes('.trace.')).length, 3);
+  assert.equal(records(r).length, 1);
+});
+test('summary logging preserves the full request chain but omits detailed bodies', async () => {
+  const r = await run({ args: { logDetail: '摘要' } });
+  const text = r.logs.join('\n');
+  assert(text.includes('#1 REQUEST ')); assert(text.includes('#1 RESPONSE '));
+  assert(!text.includes('REQUEST_BODY')); assert(!text.includes('RESPONSE_BODY'));
+});
+test('console and notification failures do not alter booking result or skip done', async () => {
+  const c = await run({ consoleFailure: true });
+  assert.equal(writes(c).length, 3); assert.equal(c.notifications.length, 1);
+  const n = await run({ notificationFailure: true });
+  assert.equal(writes(n).length, 3); assert.match(n.logs.join('\n'), /通知发送失败/);
+});
+
+test('real Loon JSON string arguments select query without submitting', async () => {
+  const r = await run({ rawArgument: JSON.stringify({ cookie: 'sid=remote-test; BPM_SID=remote-bpm', action: 'query' }) });
+  assert(r.calls.length > 0); assert.equal(writes(r).length, 0);
+  assert.match(r.result.title, /查询完成/);
+  assert(!r.logs.join('\n').includes('remote-test'));
+});
+
+test('setup persists local settings without network and later null-argument cron books today', async () => {
+  const setup = await run({ rawArgument: JSON.stringify({ action: 'setup', cookie: 'sid=remote-test; BPM_SID=remote-bpm' }) });
+  assert.equal(setup.calls.length, 0); assert.match(setup.result.title, /配置已保存/);
+  const saved = JSON.parse(setup.storage.get(PREFIX + 'remoteSettings'));
+  assert.equal(saved.daysAhead, 0); assert.equal(saved.session, 'night');
+  assert(!('action' in saved));
+  const cron = await run({ storage: setup.storage, rawArgument: null });
+  assert.equal(writes(cron).length, 3);
+  assert.equal(writes(cron)[0].body.cdjysjdDTO[0].kssj, '2026-12-03 20:14');
+});
+
+test('query overrides are temporary and do not change next cron settings', async () => {
+  const setup = await run({ args: { action: 'setup' } });
+  const query = await run({ storage: setup.storage, rawArgument: '{"action":"query","daysAhead":1}' });
+  assert.match(query.result.content, /2026-12-04/); assert.equal(writes(query).length, 0);
+  const cron = await run({ storage: query.storage, rawArgument: '{"action":"book"}' });
+  assert.equal(writes(cron)[0].body.cdjysjdDTO[0].kssj, '2026-12-03 20:14');
+});
+
+test('empty arguments without saved settings report missing Cookie and never contact school', async () => {
+  for (const rawArgument of [null, '', '  ', '{}']) {
+    const r = await run({ rawArgument });
+    assert.equal(r.calls.length, 0); assert.match(r.result.content, /凭证不能为空/);
+    assert.match(r.logs.join('\n'), /BOOT/); assert.match(r.logs.join('\n'), /RUN_RESULT/);
+  }
+});
+
+test('explicit empty Cookie overrides saved Cookie and prevents requests', async () => {
+  const setup = await run({ args: { action: 'setup' } });
+  const r = await run({ storage: setup.storage, rawArgument: '{"cookie":""}' });
+  assert.equal(r.calls.length, 0);
+});
+
+test('malformed JSON, unknown parameters and wrong types fail with logged errors', async () => {
+  for (const rawArgument of ['{"cookie":', '[]', 'null', 'true', '{"daysAhed":0}', '{"action":null}']) {
+    const r = await run({ rawArgument });
+    assert.equal(r.calls.length, 0); assert.match(r.logs.join('\n'), /RUN_ERROR/);
+  }
+});
+
+test('invalid setup and storage failures never replace working local settings', async () => {
+  const setup = await run({ args: { action: 'setup' } });
+  const original = setup.storage.get(PREFIX + 'remoteSettings');
+  for (const args of [{ action: 'setup', daysAhead: -1 }, { action: 'setup', cookie: 'missing-login-cookie' }]) {
+    const r = await run({ storage: setup.storage, args });
+    assert.equal(r.calls.length, 0); assert.equal(r.storage.get(PREFIX + 'remoteSettings'), original);
+  }
+  const failed = await run({ args: { action: 'setup' }, failStore: key => key.endsWith('remoteSettings') });
+  assert.equal(failed.calls.length, 0); assert.match(failed.result.content, /存储失败/);
+  assert(!failed.storage.has(PREFIX + 'remoteSettings'));
+});
+
+test('single sid, single BPM_SID and combined raw Cookie arguments are accepted', async () => {
+  for (const rawArgument of ['sid=test-session', 'BPM_SID=test-bpm', 'Cookie: sid=test-session; BPM_SID=test-bpm']) {
+    const r = await run({ rawArgument });
+    assert.equal(writes(r).length, 3);
+  }
+});
+
+test('logs can be opened even with broken saved settings and no Cookie', async () => {
+  const storage = new Map([[PREFIX + 'remoteSettings', 'broken-json']]);
+  const r = await run({ storage, rawArgument: '{"action":"logs"}' });
+  assert.equal(r.calls.length, 0); assert.match(r.result.title, /接口日志/);
+});
+
+test('subscription actions use saved settings and history never submits again', async () => {
+  const setup = await run({ args: { action: 'setup' } });
+  const entries = subscription.split('\n').filter(l => /^(?:generic|cron) /.test(l));
+  for (const entry of entries) {
+    const rawArgument = entry.match(/, `([^`]+)`\)/)[1];
+    const r = await run({ storage: setup.storage, rawArgument });
+    assert.equal(writes(r).length, JSON.parse(rawArgument).action === 'book' ? 3 : 0);
+  }
+});

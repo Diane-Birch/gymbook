@@ -1,0 +1,8 @@
+*.har
+*.zip
+*.log
+test-results.txt
+.env*
+node_modules/
+__pycache__/
+*.local.*

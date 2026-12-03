@@ -1,0 +1,757 @@
+/* GymBook Loon 1.1.0 — single-file remote script.
+ * https://github.com/Diane-Birch/gymbook
+ * Loon argument: {"cookie":"sid=YOUR_SID; BPM_SID=YOUR_BPM_SID","action":"book"}
+ * Default: book today (Asia/Shanghai), night session. Enable debug logging.
+ * Actions: setup (save locally), query, book, history, logs.
+ * Credentials belong in Loon arguments, never in this public source file.
+ */
+(function () {
+"use strict";
+const VERSION = "1.1.0";
+const ENTRY_ACTION = "remote";
+const SCHOOL = 'https://xg.swfu.edu.cn';
+const ROOT = '/ydxg/';
+const PROCESS_ID = 'd0acaeca-20f1-42dc-abe9-b7883abacb66';
+const GROUPS = [
+  { id: 'morning', name: '上午', start: '10:20', end: '12:00' },
+  { id: 'afternoon', name: '午后', start: '14:00', end: '16:00' },
+  { id: 'late-afternoon', name: '下午', start: '16:00', end: '18:00' },
+  { id: 'evening', name: '傍晚', start: '18:00', end: '20:00' },
+  { id: 'night', name: '晚间', start: '20:00', end: '21:50' },
+];
+class AppError extends Error {
+  constructor(message, status = 400, code = 'INVALID_REQUEST') {
+    super(message); this.status = status; this.code = code;
+  }
+}
+function must(condition, message, status = 400, code) {
+  if (!condition) throw new AppError(message, status, code);
+}
+function chinaDate(now = new Date()) {
+  return new Date(now.getTime() + 8 * 3600000).toISOString().slice(0, 10);
+}
+function validDate(date) {
+  must(typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date), '请选择有效日期。');
+  must(!Number.isNaN(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date, '日期无效。');
+  must(date >= chinaDate(), '预约日期不能早于今天（北京时间）。');
+  must(Date.parse(date) - Date.parse(chinaDate()) <= 90 * 86400000, '请选择今天起 90 天内的日期，实际开放范围以学校为准。');
+}
+function slotGroup(start) {
+  return GROUPS.find(g => start >= g.start && start < g.end)?.id || 'other';
+}
+function slotIsFuture(date, start) {
+  const timestamp = Date.parse(`${date}T${start}:00+08:00`);
+  return Number.isFinite(timestamp) && timestamp > Date.now();
+}
+function plainText(value) {
+  return String(value || '').replace(/<\/(?:p|div|li)>|<br\s*\/?\s*>/gi, '\n')
+    .replace(/<[^>]*>/g, '').replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').trim();
+}
+function normalizeSlots(data) {
+  must(Array.isArray(data), '学校返回的时段格式已变化，请在原平台核对。', 502);
+  return data.map(x => {
+    const match = String(x.label || '').match(/^(\d{2}:\d{2})\s*-\s*(\d{2}:\d{2})/);
+    if (!match || !x.value) return null;
+    return { id: String(x.value), label: String(x.label), start: match[1], end: match[2],
+      group: slotGroup(match[1]), available: x.disabled === false };
+  }).filter(Boolean);
+}
+const DEFAULT_USER_AGENT = 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/24A437 AliApp(DingTalk/9.0.11) com.laiwang.DingTalk/60054521 Channel/201200 language/zh-Hans-CN UT4Aplus/0.0.6 WK';
+function parseCredentials(input) {
+  must(input && typeof input.credentials === 'string', '请粘贴学校请求中的 Cookie 或请求头。');
+  const text = input.credentials.trim();
+  must(text && text.length <= 32768, '凭证不能为空，且最多为 32 KB。');
+  must(input.authorization === undefined || typeof input.authorization === 'string', 'Token 格式不正确。');
+  const cookies = {};
+  let authorization = input.authorization?.trim() || '';
+  let userAgent = DEFAULT_USER_AGENT;
+  for (const line of text.split(/\r?\n/)) {
+    const header = line.trim().match(/^(cookie|authorization|user-agent)\s*:\s*(.*)$/i);
+    if (header?.[1].toLowerCase() === 'authorization') { authorization ||= header[2].trim(); continue; }
+    if (header?.[1].toLowerCase() === 'user-agent') { userAgent = header[2].trim(); continue; }
+    const value = header?.[1].toLowerCase() === 'cookie' ? header[2] : line.trim();
+    for (const pair of value.split(';')) {
+      const match = pair.trim().match(/^(sid|BPM_SID)\s*=\s*([^\s;,]+)$/);
+      if (match) cookies[match[1]] = match[2];
+    }
+  }
+  must(cookies.sid || cookies.BPM_SID, '没有找到登录 Cookie。请复制请求头里的 Cookie（包含 sid 或 BPM_SID），Token 可以留空。');
+  authorization = authorization.replace(/^Authorization\s*:\s*/i, '').replace(/^Bearer\s+/i, '');
+  must(!/[\x00-\x20\x7f-\uffff]/.test(authorization) && authorization.length <= 16384, 'Token 格式不正确，请只复制 Authorization 的值。');
+  must(!/[\x00-\x1f\x7f-\uffff]/.test(userAgent), '请求头格式不正确。');
+  for (const value of Object.values(cookies)) must(!/[\x00-\x20\x7f-\uffff]/.test(value), 'Cookie 格式不正确。');
+  return { userId: '', name: '', department: '', phone: '', cookies, authorization,
+    userAgent, processId: PROCESS_ID, connectedAt: new Date().toISOString(), verifiedAt: null, venues: [], notice: '' };
+}
+
+const PREFIX = 'gymbook.loon.v1.';
+const secrets = new Set();
+let done = false;
+let runtimeConfig = { notify: true };
+let heldLock = null;
+// Application document IDs, never used as security credentials.
+function randomUUID() {
+  let seed = Date.now();
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+    const r = (seed + Math.random() * 16) % 16 | 0;
+    seed = Math.floor(seed / 16);
+    return (c === 'x' ? r : (r & 3) | 8).toString(16);
+  });
+}
+function schoolUrl(path, query, login) {
+  must(path.startsWith(ROOT) && !/[\\?#]/.test(path) && !path.includes('..'), '无效的学校接口路径。');
+  const values = { ...query, [login ? '_t' : 'csrfTimestamp']: Date.now() };
+  return SCHOOL + path + '?' + Object.entries(values).filter(([, v]) => v !== null && v !== undefined)
+    .map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(String(v))).join('&');
+}
+function rememberSecret(value) { if (typeof value === 'string' && value) secrets.add(value); }
+function sanitize(value) {
+  let text = plainText(value);
+  for (const secret of Array.from(secrets).sort((a, b) => b.length - a.length)) {
+    text = text.split(secret).join('[已隐藏]');
+    text = text.split(encodeURIComponent(secret)).join('[已隐藏]');
+  }
+  return text.replace(/((?:sid|BPM_SID|authorization|tokenId)\s*[=:]\s*)[^\s;,]+/gi, '$1[已隐藏]');
+}
+function readJSON(key, fallback) {
+  const raw = $persistentStore.read(key);
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  try { return JSON.parse(raw); } catch { throw new Error('本地记录损坏，已停止。请核对学校记录后处理 Loon 脚本存储。'); }
+}
+function writeJSON(key, value) {
+  must($persistentStore.write(JSON.stringify(value), key) === true, 'Loon 本地存储失败，已停止后续请求。', 500, 'STORAGE');
+}
+function splitSetCookie(headers) {
+  const values = [];
+  for (const key of Object.keys(headers || {})) {
+    if (key.toLowerCase() !== 'set-cookie') continue;
+    for (const raw of [].concat(headers[key])) {
+      for (let cookie of String(raw).split(/,(?=\s*[^\s;,=]+\s*=)/)) {
+        cookie = cookie.trim();
+        const pair = cookie.match(/^(sid|BPM_SID)=([^;]*)/);
+        if (!pair) continue;
+        rememberSecret(pair[2]);
+        const expires = cookie.match(/(?:^|;)\s*Expires=([^;]+)/i);
+        if (!pair[2] || /(?:^|;)\s*Max-Age\s*=\s*0(?:;|$)/i.test(cookie) || (expires && Date.parse(expires[1]) <= Date.now())) {
+          cookie = pair[1] + '=; max-age=0';
+        }
+        values.push(cookie);
+      }
+    }
+  }
+  return values;
+}
+function loonFetch(url, options) {
+  must(!done, '任务已经结束，停止后续请求。');
+  must(String(url).startsWith(SCHOOL + ROOT), '请求地址不属于学校系统。');
+  assertLock();
+  for (const value of [options.headers.Authorization, ...Object.values(parseCookieHeader(options.headers.Cookie))]) rememberSecret(value);
+  const path = String(url).split('?')[0].slice(SCHOOL.length);
+  const label = REQUEST_NAMES.find(([suffix]) => path.endsWith(suffix))?.[1] || path;
+  const id = ++requestNumber;
+  const start = Date.now();
+  const writing = /saveHdcdsq$|dynamic\/save\/all$|saveProcessInfo$/.test(path);
+  diagnosticPhase = label;
+  lastRequest = { id, method: options.method, path, label, state: 'pending' };
+  if (trace) { trace.requests++; trace.phase = label; if (writing) trace.writeRequests++; }
+  logEvent('HTTP', `#${id} REQUEST ${options.method} ${label}`, { url: String(url), timeoutMs: options.timeout });
+  logPayload(`#${id} REQUEST_HEADERS`, options.headers);
+  logPayload(`#${id} REQUEST_BODY`, options.body === undefined ? '(空)' : options.body);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (error, response, body) => {
+      if (settled || done) return;
+      settled = true;
+      if (error) {
+        lastRequest = { id, method: options.method, path, label, state: 'network_error', elapsedMs: Date.now() - start };
+        logEvent('ERROR', `#${id} NETWORK_ERROR ${label}`, { ...lastRequest, error: String(error) });
+        reject(new Error('学校请求失败或超时。')); return;
+      }
+      const status = Number(response && response.status);
+      const cookies = splitSetCookie(response && response.headers);
+      let parsed, parsingError;
+      try { parsed = JSON.parse(body); } catch (e) { parsingError = e; }
+      if (parsed && parsed.data) {
+        for (const value of [parsed.data.tokenId, parsed.data.authorization, parsed.data.sessionId]) rememberSecret(value);
+      }
+      lastRequest = { id, method: options.method, path, label, state: 'responded', status, elapsedMs: Date.now() - start };
+      const rejected = status < 200 || status >= 300 || parsed?.meta?.success === false ||
+        (parsed?.code !== undefined && Number(parsed.code) !== 200) ||
+        (/(?:checkApplyLimit|saveProcessInfo)$/.test(path) && parsed?.data?.code !== 0);
+      logEvent(rejected || parsingError ? 'WARN' : 'HTTP', `#${id} RESPONSE ${label}`, {
+        status, elapsedMs: Date.now() - start, json: !parsingError,
+        code: parsed?.code, metaSuccess: parsed?.meta?.success, businessCode: parsed?.data?.code,
+        message: parsed?.message || parsed?.meta?.message || parsed?.data?.msg || '',
+        characters: typeof body === 'string' ? body.length : null });
+      logPayload(`#${id} RESPONSE_HEADERS`, response && response.headers || {});
+      logPayload(`#${id} RESPONSE_BODY`, parsingError ? body : parsed);
+      resolve({ status, ok: status >= 200 && status < 300,
+        headers: { getSetCookie: () => cookies },
+        json: async () => {
+          if (parsingError) throw parsingError;
+          return parsed;
+        } });
+    };
+    setTimeout(() => finish('timeout'), options.timeout + 1000);
+    try {
+      $httpClient[options.method.toLowerCase()]({ url: String(url), headers: options.headers,
+        ...(options.body === undefined ? {} : { body: options.body }), timeout: options.timeout,
+        'auto-redirect': false, 'auto-cookie': false, insecure: false }, finish);
+    } catch (error) { finish(error && error.message || 'transport'); }
+  });
+}
+function parseCookieHeader(header) {
+  const result = {};
+  for (const part of String(header || '').split(';')) {
+    const m = part.trim().match(/^(sid|BPM_SID)=(.*)$/);
+    if (m) result[m[1]] = m[2];
+  }
+  return result;
+}
+function acquireLock(userId) {
+  const key = PREFIX + 'lock.' + encodeURIComponent(userId);
+  const previous = readJSON(key, null);
+  must(!previous || Number(previous.expires) < Date.now(), '该账号已有任务正在运行，请稍后再试。', 409, 'BUSY');
+  const value = { owner: randomUUID(), expires: Date.now() + 450000 };
+  writeJSON(key, value);
+  heldLock = { key, ...value };
+  assertLock();
+}
+function assertLock() {
+  if (!heldLock) return;
+  const current = readJSON(heldLock.key, null);
+  must(current && current.owner === heldLock.owner && current.expires > Date.now(), '任务锁已变化或到期，已停止请求。', 409, 'BUSY');
+}
+function releaseLock() {
+  if (!heldLock) return;
+  try {
+    const current = readJSON(heldLock.key, null);
+    if (current && current.owner === heldLock.owner) $persistentStore.write(undefined, heldLock.key);
+  } catch { /* Retain the expiring lock if local storage is unavailable. */ }
+  heldLock = null;
+}
+function finish(title, message) {
+  if (done) return;
+  done = true;
+  releaseLock();
+  const content = sanitize(message);
+  if (trace) {
+    trace.state = 'finished'; trace.title = title; trace.finishedAt = new Date().toISOString();
+  }
+  logEvent('RESULT', 'RUN_RESULT · ' + title, { message: content, phase: diagnosticPhase,
+    requestCount: trace ? trace.requests : requestNumber, writeRequestCount: trace ? trace.writeRequests : 0,
+    elapsedMs: trace ? Date.now() - Date.parse(trace.startedAt) : null, lastRequest });
+  try {
+    if (runtimeConfig.notify && typeof $notification !== 'undefined') $notification.post('GymBook', title, content);
+  } catch (error) { logEvent('WARN', '通知发送失败', error && error.message || '系统未接受通知'); }
+  finally { $done({ title: 'GymBook · ' + title, content }); }
+}
+
+// Keep request/response diagnostics independent from transaction journals.
+const TRACE_INDEX = PREFIX + 'traceIndex';
+const TRACE_BODY_LIMIT = 262144;
+const TRACE_RUN_LIMIT = 1048576;
+const REQUEST_NAMES = [
+  ['tryLoginUserInfo', '刷新登录'], ['getInitDataSource', '读取账号与场地'],
+  ['checkOne', '检查申请资格'], ['tasks/form/json', '读取流程表单'],
+  ['getProcessFormParams', '读取动态申请参数'], ['getSfxzByCdid', '检查场地类型'],
+  ['getCdkfsjdBySysj', '查询可用预约点'], ['checkApplyLimit', '校验学校申请限制'],
+  ['getNextNodeInfo', '读取审批人'], ['saveHdcdsq', '保存场地申请'],
+  ['dynamic/save/all', '保存动态表单'], ['saveProcessInfo', '提交审批流程'],
+  ['getHdcdsqxxByPkid', '回查场地记录']
+];
+let trace = null;
+let requestNumber = 0;
+let lastRequest = null;
+let diagnosticPhase = '启动';
+function redactText(value) {
+  let text = String(value == null ? '' : value);
+  for (const secret of Array.from(secrets).sort((a, b) => b.length - a.length)) {
+    text = text.split(secret).join('[已隐藏]').split(encodeURIComponent(secret)).join('[已隐藏]');
+  }
+  return text
+    .replace(/((?:^|[\s"'?&;,{])(?:sid|BPM_SID|sessionId|authorization|tokenId|access_token|refresh_token|password|secret)(?:["']?)\s*[:=]\s*["']?)(?:Bearer\s+)?[^\s;,"'}]+/gi, '$1[已隐藏]')
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[JWT已隐藏]')
+    .replace(/\b1[3-9]\d{9}\b/g, '[手机号已隐藏]');
+}
+function safeValue(value, key, depth) {
+  const field = String(key || '').toLowerCase().replace(/[-_]/g, '');
+  if (/^(cookie|setcookie|authorization|proxyauthorization|sid|bpmsid|sessionid|token|tokenid|accesstoken|refreshtoken|csrftoken|password|passwd|secret|credentials)$/.test(field)) return '[已隐藏]';
+  if (/^(username|usernickname|phone|mobile|tel|lxfs|idcard|email|qq|loginid|studentjobnumber|candidatenumber|examinationcardnumber|admissionnumber)$/.test(field)) return '[个人信息已隐藏]';
+  if ((depth || 0) > 30) return '[嵌套超过30层]';
+  if (value === undefined) return '(无)';
+  if (value === null || typeof value === 'number' || typeof value === 'boolean') return value;
+  if (Array.isArray(value)) return value.map(v => safeValue(v, '', (depth || 0) + 1));
+  if (typeof value === 'object') {
+    const result = {};
+    for (const k of Object.keys(value)) result[k] = safeValue(value[k], k, (depth || 0) + 1);
+    return result;
+  }
+  const text = String(value);
+  if (/^\s*[{[]/.test(text)) {
+    try { return safeValue(JSON.parse(text), '', (depth || 0) + 1); } catch { /* Keep non-JSON text. */ }
+  }
+  return redactText(text);
+}
+function safeString(value) {
+  const safe = safeValue(value);
+  return typeof safe === 'string' ? safe : JSON.stringify(safe, null, 2);
+}
+function emitLog(text) {
+  // Split big JSON responses explicitly to avoid one oversized console call.
+  const chunk = 3000;
+  const count = Math.max(1, Math.ceil(text.length / chunk));
+  for (let i = 0; i < count; i++) {
+    try { console.log((count > 1 ? `[分段 ${i + 1}/${count}] ` : '') + text.slice(i * chunk, (i + 1) * chunk)); } catch { /* Preserve stored trace even if console fails. */ }
+  }
+}
+function persistTrace() {
+  if (!trace) return;
+  try {
+    if ($persistentStore.write(JSON.stringify(trace), PREFIX + 'trace.' + trace.id) !== true) {
+      emitLog('[GymBook] 日志缓存写入失败；请从本次运行记录导出日志。');
+    }
+  } catch { emitLog('[GymBook] 日志缓存不可用；预约阶段记录仍单独检查。'); }
+}
+function logEvent(level, label, detail) {
+  let text = `[${new Date().toISOString()}] [${level}] ${label}`;
+  if (detail !== undefined) text += '\n' + safeString(detail);
+  text = redactText(text);
+  emitLog(text);
+  if (trace) {
+    while (trace.logs.length && trace.chars + text.length > TRACE_RUN_LIMIT) {
+      trace.chars -= trace.logs.shift().length;
+      trace.dropped++;
+    }
+    trace.logs.push(text); trace.chars += text.length;
+    persistTrace();
+  }
+}
+function beginTrace() {
+  trace = { id: randomUUID(), version: VERSION, entry: ENTRY_ACTION, startedAt: new Date().toISOString(),
+    state: 'running', phase: '启动', requests: 0, writeRequests: 0, chars: 0, dropped: 0, logs: [] };
+  // This line is emitted before parsing credentials or invoking an API.
+  emitLog(`[GymBook v${VERSION}] BOOT | entry=${ENTRY_ACTION || 'compatibility'} | runtime=${typeof $loon === 'undefined' ? 'unknown' : String($loon)}`);
+  try {
+    const old = readJSON(TRACE_INDEX, []);
+    const list = Array.isArray(old) ? old : [];
+    const ids = [trace.id, ...list.filter(id => typeof id === 'string' && id !== trace.id)];
+    if ($persistentStore.write(JSON.stringify(ids.slice(0, 3)), TRACE_INDEX) === true) {
+      for (const id of ids.slice(3)) $persistentStore.write(undefined, PREFIX + 'trace.' + id);
+    }
+  } catch { emitLog('[GymBook] 无法读取日志索引；本次日志仍会输出。'); }
+  logEvent('INFO', 'RUN_START', { version: VERSION, runId: trace.id, entry: ENTRY_ACTION || 'compatibility',
+    scriptName: typeof $script === 'undefined' ? '(缺失)' : String($script.name || ''),
+    argumentType: typeof $argument, chinaDate: chinaDate(), utcTime: new Date().toISOString() });
+}
+function phase(name, detail) {
+  diagnosticPhase = name;
+  if (trace) trace.phase = name;
+  logEvent('STEP', name, detail);
+}
+function logPayload(label, value) {
+  if (runtimeConfig.logDetail === '摘要') return;
+  let text = safeString(value);
+  if (text.length > TRACE_BODY_LIMIT) {
+    text = text.slice(0, TRACE_BODY_LIMIT) + `\n[此项超过 ${TRACE_BODY_LIMIT} 字符，已截断；其他接口继续记录]`;
+  }
+  logEvent('DETAIL', label, text);
+}
+function reportError(error) {
+  const code = error && error.code || 'ERROR';
+  logEvent('ERROR', 'RUN_ERROR', { code, phase: diagnosticPhase,
+    lastRequest, message: error && error.message || String(error) });
+  finish(code === 'SCHOOL_AUTH' ? '请更新 Cookie' : '执行未完成',
+    `阶段：${diagnosticPhase}\n${error && error.message || '未知错误'}\n已发起 ${trace ? trace.writeRequests : 0} 次写入请求；详情见运行日志。`);
+}
+function showTraceHistory() {
+  emitLog(`[GymBook v${VERSION}] 查看最近接口日志（不连接学校）`);
+  try {
+    const index = readJSON(TRACE_INDEX, []);
+    let count = 0;
+    for (const id of Array.isArray(index) ? index.slice(0, 3) : []) {
+      const saved = readJSON(PREFIX + 'trace.' + id, null);
+      if (!saved) continue;
+      count++;
+      emitLog(`\n===== ${saved.startedAt} | ${saved.title || saved.state} | v${saved.version} | ${id} =====`);
+      if (saved.dropped) emitLog(`[缓存超限：最早 ${saved.dropped} 项未保留；原运行记录中仍有输出]`);
+      for (const line of saved.logs || []) emitLog(line);
+    }
+    done = true;
+    $done({ title: 'GymBook · 接口日志', content: count ? `已输出最近 ${count} 次运行日志，请查看本页 Log 或使用分享按钮导出。` : '没有新版接口日志，请先运行一次查询。' });
+  } catch (error) {
+    done = true; emitLog('[GymBook] 无法读取日志：' + redactText(error.message));
+    $done({ title: 'GymBook · 日志读取失败', content: '请查看原任务运行记录。' });
+  }
+}
+
+class SchoolClient {
+  constructor(account, { transport = loonFetch, onChange = () => {} } = {}) {
+    this.account = account; this.transport = transport; this.onChange = onChange;
+  }
+  async call(path, { method = 'GET', query = {}, body, login = false } = {}) {
+    must(path.startsWith(ROOT) && !path.includes('..'), '无效的学校接口地址。');
+    const url = schoolUrl(path, query, login);
+    const a = this.account;
+    const headers = { Accept: 'application/json', 'Content-Type': 'application/json;charset=UTF-8',
+      Cookie: Object.entries(a.cookies).map(([k, v]) => `${k}=${v}`).join('; '),
+      ...(!login && a.authorization ? { Authorization: a.authorization } : {}), gatewayappid: 'ly-sm', 'dingtalk-flag': '1',
+      Origin: SCHOOL, Referer: SCHOOL + ROOT, 'User-Agent': a.userAgent };
+    if (login) { headers['Content-Type'] = 'application/x-www-form-urlencoded;charset=utf-8'; headers['X-Requested-With'] = 'XMLHttpRequest'; }
+    let response;
+    try {
+      response = await this.transport(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), timeout: 20000 });
+    } catch { throw new AppError('连接学校系统超时或失败。若正在提交，请先核对记录，避免重复申请。', 502, 'UPSTREAM_NETWORK'); }
+    if ([301, 302, 303, 307, 308, 401, 403].includes(response.status)) {
+      throw new AppError('学校登录已失效或访问受限，请重新登录原平台，在Loon 脚本参数中更新 Cookie。', 401, 'SCHOOL_AUTH');
+    }
+    for (const raw of response.headers.getSetCookie?.() || []) {
+      const pair = raw.split(';')[0]; const at = pair.indexOf('='); const name = pair.slice(0, at);
+      if (at > 0 && ['sid', 'BPM_SID'].includes(name)) {
+        if (/max-age=0(?:;|$)/i.test(raw)) delete a.cookies[name]; else a.cookies[name] = pair.slice(at + 1);
+      }
+    }
+    let json;
+    try { json = await response.json(); } catch { throw new AppError('学校未返回接口数据，登录可能已失效，请在Loon 脚本参数中更新 Cookie。', 502, 'SCHOOL_AUTH'); }
+    this.onChange();
+    let message = plainText(json?.message || json?.meta?.message || '学校系统暂时未接受请求。').slice(0, 500);
+    for (const value of [a.authorization, ...Object.values(a.cookies)]) if (value) message = message.split(value).join('[已隐藏]');
+    if (!response.ok || json?.meta?.success === false || (json?.code !== undefined && Number(json.code) !== 200)) {
+      const expired = [401, 403].includes(Number(json?.code)) || /未登录|登录失效|登录超时|重新登录|token.*(?:失效|过期)/i.test(message);
+      throw new AppError(expired ? '学校登录已失效，请在Loon 脚本参数中更新 Cookie。' : message, expired ? 401 : 502, expired ? 'SCHOOL_AUTH' : 'UPSTREAM_REJECTED');
+    }
+    return json;
+  }
+  async session() {
+    const res = await this.call(ROOT + 'tryLoginUserInfo', { method: 'POST', query: { priority: 1 }, login: true });
+    must(res.meta?.success === true && res.data?.userId && res.data?.tokenId,
+      '未获取到学校登录状态，请重新登录原平台并更新 Cookie。', 401, 'SCHOOL_AUTH');
+    const d = res.data;
+    must(!this.account.userId || String(d.userId) === this.account.userId, '登录账号发生变化，请在Loon 脚本参数中更新 Cookie。', 409);
+    Object.assign(this.account, { userId: String(d.userId), authorization: d.tokenId, name: d.userName || d.userNickname || this.account.name,
+      verifiedAt: new Date().toISOString() });
+    this.onChange(); return d;
+  }
+  async init() {
+    const res = await this.call(ROOT + 'api/yl-ground-facilities/openapi/' + encodeURIComponent(this.account.userId) + '/getInitDataSource',
+      { query: { cdlx: '3', t: Date.now() } });
+    must(res.data && Array.isArray(res.data.jycdxx), '未读取到可预约场地。', 502);
+    this.account.venues = res.data.jycdxx.map(v => ({ id: String(v.DM), name: String(v.MC) }));
+    this.account.phone = res.data.lxfs || this.account.phone;
+    this.account.department = res.data.dwxx?.[0]?.mc || this.account.department;
+    this.onChange(); return res.data;
+  }
+  async processForm(docUnid) {
+    return (await this.call(ROOT + 'bpm/rest/processes/tasks/form/json',
+      { query: { processId: this.account.processId, docUnid } })).data;
+  }
+  async newContext(date, venueId) {
+    validDate(date); await this.session();
+    const init = await this.init();
+    const venue = this.account.venues.find(v => v.id === venueId) || (!venueId && this.account.venues[0]);
+    must(venue, '请选择当前账号可预约的场地。');
+    const qualification = await this.call(ROOT + 'api/sm-qualification/openapi/qualifications/checkOne',
+      { query: { zgid: this.account.processId, id: this.account.userId } });
+    must(String(qualification.data?.zt) === '1', '学校返回当前账号不具备申请资格，请在原平台核对。', 409);
+    const docUnid = randomUUID().toUpperCase();
+    const form = await this.processForm(docUnid);
+    must(form && form.isNewDocFlag === 'true' && form.currentNodeId, '学校的申请流程结构发生变化，请在原平台核对。', 502);
+    must(!form.applyLimitMsg, plainText(form.applyLimitMsg) || '当前申请受限。', 409);
+    const params = (await this.call(ROOT + 'api/sm-bpm-expansion/processdefine/getProcessFormParams',
+      { query: { lcid: this.account.processId, lcsqid: docUnid, bpmjdid: form.currentNodeId, isNewDocFlag: 'true', personId: '' } })).data;
+    const apply = params?.processApplyInfo;
+    must(apply?.stsqzjid && apply.lcsqid === docUnid && String(apply.sqdxid) === this.account.userId && String(apply.sqrid) === this.account.userId,
+      '申请编号或账号不匹配，已停止。', 502);
+    must(params.jdInfo?.jdid, '未获取到申请节点。', 502);
+    const limit = await this.call(ROOT + 'api/yl-ground-facilities/openapi/' + encodeURIComponent(venue.id) + '/getSfxzByCdid');
+    must(limit.data === true, '该场地不是已适配的固定时段预约方式，请使用原平台。', 409);
+    const notice = plainText(params.processInfo?.lctxxz);
+    this.account.notice = notice; this.onChange();
+    const context = { id: randomUUID(), date, venue, docUnid, form, params, init, notice,
+      userId: this.account.userId, created: Date.now(), used: false };
+    context.slots = await this.slots(context);
+    return context;
+  }
+  async slots(ctx) {
+    const res = await this.call(ROOT + 'api/yl-ground-facilities/openapi/getCdkfsjdBySysj',
+      { method: 'POST', body: { pkid: ctx.params.processApplyInfo.stsqzjid, hdcdid: ctx.venue.id,
+        sysj: `${ctx.date} 12:00:00`, t: Date.now() } });
+    return normalizeSlots(res.data);
+  }
+  async checkLimit(ctx) {
+    const res = await this.call(ROOT + 'api/sm-bpm-expansion/processdefine/checkApplyLimit',
+      { method: 'POST', body: { processApplyInfo: ctx.params.processApplyInfo, spzt: '1' } });
+    must(res.data?.code === 0, plainText(res.data?.msg) || '学校限制了本次申请。', 409);
+  }
+  async nextApproval(ctx) {
+    let nodes;
+    try { nodes = typeof ctx.form.nextNodeConfig === 'string' ? JSON.parse(ctx.form.nextNodeConfig) : ctx.form.nextNodeConfig; }
+    catch { throw new AppError('无法解析学校审批节点。', 502); }
+    must(Array.isArray(nodes) && nodes.length > 0, '未找到下一审批环节。', 502);
+    const defaults = nodes.filter(n => n.GatewayType_DefaultChecked === 'true');
+    const node = nodes.length === 1 ? nodes[0] : defaults.length === 1 ? defaults[0] : null;
+    must(node?.NODEID, '学校存在多个待选择审批分支，请在原平台提交本次申请。', 409);
+    const res = await this.call(ROOT + 'api/sm-bpm-expansion/processdefine/getNextNodeInfo',
+      { query: { jdid: node.NODEID, lcid: this.account.processId, sqdxid: this.account.userId } });
+    must(Array.isArray(res.data) && res.data.length === 1 && res.data[0].value,
+      '审批人数量与已适配的流程不一致，请在原平台提交本次申请。', 409);
+    return { node: node.NODEID, name: node.NODENAME || '', users: `${res.data[0].value}$${node.NODEID}` };
+  }
+  async verifyRecord(record) {
+    must(record.userId === this.account.userId, '该记录不属于当前账号。');
+    const business = (await this.call(ROOT + 'api/yl-ground-facilities/openapi/' + encodeURIComponent(record.pkid) + '/getHdcdsqxxByPkid')).data;
+    const form = await this.processForm(record.id);
+    const saved = !!business;
+    const progressed = form?.isNewDocFlag === 'false' && !!form.currentNodeId && form.currentNodeId !== 'T10001';
+    const archived = form?.status === 'ARC';
+    return { checkedAt: new Date().toISOString(), saved, progressed, archived,
+      currentNode: form?.currentNodeName || '', upstreamStatus: form?.status || '',
+      message: archived ? '学校流程已归档，请以原平台的最终审批结论为准。'
+        : progressed ? `已进入${form.currentNodeName || '后续审批环节'}。`
+        : saved ? '已查到场地记录；当前流程状态请以原平台为准。' : '未查到场地记录，请到原平台核对。' };
+  }
+}
+
+class BookingService {
+  constructor(store, options = {}) { this.store = store; this.options = options; this.contexts = new Map(); this.busy = false; }
+  async exclusive(fn) {
+    must(!this.busy, '这个账号正在处理另一个操作，请稍后。', 409, 'BUSY'); this.busy = true;
+    try { return await fn(); } finally { this.busy = false; }
+  }
+  client() {
+    must(this.store.data.account, '请先在Loon 脚本参数中粘贴 Cookie，连接学校账号。', 409, 'NOT_CONNECTED');
+    return new SchoolClient(this.store.data.account, { ...this.options, onChange: () => this.store.save() });
+  }
+  history() { return this.store.data.history.filter(r => r.userId === this.store.data.account?.userId).slice().reverse(); }
+  async availability(date, venueId) {
+    const ctx = await this.client().newContext(date, venueId);
+    for (const [id, old] of this.contexts) if (Date.now() - old.created > 1200000) this.contexts.delete(id);
+    if (this.contexts.size >= 20) this.contexts.delete(this.contexts.keys().next().value);
+    this.contexts.set(ctx.id, ctx);
+    return { contextId: ctx.id, date, venue: ctx.venue, slots: ctx.slots, notice: ctx.notice, groups: GROUPS, queriedAt: new Date().toISOString() };
+  }
+  async submit(input) {
+    must(input.noticeAccepted === true, '请先阅读并确认场馆使用须知。');
+    const ctx = this.contexts.get(input.contextId);
+    must(ctx && !ctx.used && Date.now() - ctx.created < 1200000 && ctx.userId === this.store.data.account?.userId,
+      '时段查询已失效或已使用，请重新查询。', 409);
+    validDate(ctx.date);
+    const client = this.client(); const a = client.account;
+    const selected = ctx.slots.find(s => s.id === input.slotId && s.available);
+    must(selected, '请选择一个可用时段。');
+    const phone = String(input.phone || a.phone || '').trim(); must(/^1[3-9]\d{9}$/.test(phone), '请填写有效的 11 位手机号。');
+    const duplicate = this.history().find(r => r.date === ctx.date && r.venueId === ctx.venue.id &&
+      (r.group !== 'other' && r.group === selected.group || r.start === selected.start) && r.state !== 'preflight_failed');
+    must(!duplicate, '这个大时段已有提交记录，请先到“GymBook · 记录”核对。', 409, 'DUPLICATE');
+    await client.session(); await client.checkLimit(ctx);
+    const current = await client.slots(ctx);
+    must(current.some(s => s.id === selected.id && s.start === selected.start && s.end === selected.end && s.available),
+      '这个时间点已不可用，请刷新后重新选择。', 409, 'SLOT_TAKEN');
+    const approval = await client.nextApproval(ctx);
+    const apply = ctx.params.processApplyInfo;
+    const department = ctx.init.dwxx?.find(d => String(d.dm) === String(apply.sqdxsszz)) || ctx.init.dwxx?.[0];
+    must(department?.dm, '未找到申请单位信息，请重新查询。', 502);
+    // Re-check at the final preflight boundary, including time elapsed during requests.
+    must(slotIsFuture(ctx.date, selected.start), '所选预约点已开始或已过期，请重新查询。', 409, 'SLOT_PAST');
+    const record = { id: ctx.docUnid, pkid: apply.stsqzjid, userId: a.userId, processId: a.processId,
+      venueId: ctx.venue.id, venueName: ctx.venue.name, date: ctx.date, start: selected.start, end: selected.end,
+      group: selected.group, state: 'saving', stage: 'saveHdcdsq', createdAt: new Date().toISOString(), source: 'loon',
+      message: '正在保存场地申请。' };
+    this.store.data.history.push(record); this.store.save(); ctx.used = true;
+    try {
+      const business = { dwid: String(department.dm), fzrid: a.userId, lxfs: phone, hdmc: '健身', yt: '健身',
+        jycdid: ctx.venue.id, kfsjs: `${ctx.date}T04:00:00.000Z`, pkid: record.pkid, cjr: a.userId,
+        lcslid: record.id, sfjyqc: '0', dwmc: department.mc,
+        cdjysjdDTO: [{ kssj: `${ctx.date} ${selected.start}`, jssj: `${ctx.date} ${selected.end}` }], jyqcDTO: null };
+      await client.call(ROOT + 'api/yl-ground-facilities/openapi/saveHdcdsq', { method: 'POST', body: business });
+      record.state = 'form_saved'; record.stage = 'dynamicSave'; this.store.save();
+      await client.call(ROOT + 'api/sm-dynamic-form/openapi/dynamic/save/all', { method: 'POST', body: {
+        onedto: [], manydto: [], rwid: ctx.params.rwid ?? null, userId: a.userId, jdid: ctx.params.jdInfo.jdid, lcslid: record.id } });
+      record.state = 'submitting'; record.stage = 'saveProcessInfo'; this.store.save();
+      const res = await client.call(ROOT + 'api/sm-bpm-expansion/processdefine/saveProcessInfo', { method: 'POST', body: {
+        bpmApplyInfo: { docUnid: record.id, processId: a.processId, nextNodeId: approval.node, nextUserList: approval.users,
+          appId: ctx.form.appId || 'xgxt', currentNodeId: ctx.form.currentNodeId, currentNodeName: ctx.form.currentNodeName,
+          isNewDocFlag: 'true', isFirstNodeFlag: ctx.form.isFirstNodeFlag, WF_CopyUserList: '', copyUserId: '',
+          actionId: 'EndUserTask', auditTogether: '0', remarkSign: '' }, processApplyInfo: apply, isNewDocFlag: 'true', spzt: '1' } });
+      must(res.data?.code === 0, plainText(res.data?.msg) || '审批流程提交未确认成功。', 502, 'WORKFLOW_REJECTED');
+      record.state = 'submitted'; record.stage = 'submitted'; record.message = `申请已提交，进入${approval.name || '审批环节'}。`;
+      this.store.save();
+    } catch (error) {
+      record.state = 'uncertain'; record.message = `提交中断（${record.stage}）：${error.message} 请先核对学校记录。`;
+      this.store.save(); return { record, needsReview: true };
+    }
+    try { record.verification = await client.verifyRecord(record); } catch (error) {
+      record.verification = { checkedAt: new Date().toISOString(), message: `提交已成功，状态核对暂时失败：${error.message}` };
+    }
+    this.store.save(); return { record, needsReview: false };
+  }
+}
+
+const SETTINGS_KEY = PREFIX + 'remoteSettings';
+const SETTING_KEYS = ['cookie', 'daysAhead', 'bookingDate', 'session', 'preferredStart', 'venueId', 'phone', 'notify', 'logDetail'];
+function readArguments() {
+  let a = typeof $argument === 'undefined' ? {} : $argument;
+  if (a == null || (typeof a === 'string' && !a.trim())) return {};
+  if (typeof a === 'string') {
+    const text = a.trim();
+    if (/^(?:Cookie:\s*)?(?:sid|BPM_SID)=/i.test(text)) return { cookie: text };
+    try { a = JSON.parse(text); }
+    catch { throw new Error('参数格式错误。请填写 JSON，例如 {"action":"query","cookie":"sid=你的值; BPM_SID=你的值"}。'); }
+  }
+  must(a && typeof a === 'object' && !Array.isArray(a), '脚本参数必须是 JSON 对象。');
+  must(Object.keys(a).every(key => key === 'action' || SETTING_KEYS.includes(key)), '存在不支持的参数字段，请按 README 检查字段拼写。');
+  return a;
+}
+function configuration(input) {
+  const action = input.action === undefined ? 'book' : input.action;
+  must(['query', 'book', 'history', 'setup', 'logs'].includes(action), 'action 应为 book、query、history、logs 或 setup。');
+  const stored = readJSON(SETTINGS_KEY, {});
+  must(stored && typeof stored === 'object' && !Array.isArray(stored), '本地配置格式异常，请检查 Loon 持久化存储。');
+  const a = {};
+  for (const key of SETTING_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(stored, key)) a[key] = stored[key];
+    if (Object.prototype.hasOwnProperty.call(input, key)) a[key] = input[key];
+  }
+  const daysAhead = Number(a.daysAhead == null || a.daysAhead === '' ? 0 : a.daysAhead);
+  const group = GROUPS.find(g => g.id === a.session || g.name === (a.session || '晚间'));
+  const preferredStart = String(a.preferredStart || '').trim();
+  const bookingDate = String(a.bookingDate || '').trim();
+  if (action !== 'history') {
+    must(Number.isInteger(daysAhead) && daysAhead >= 0 && daysAhead <= 90, '预约天数必须是 0 到 90 的整数，0 为当天。');
+    must(group, '请选择有效的预约场次。');
+    must(!preferredStart || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(preferredStart), '指定预约点格式应为 HH:mm，例如 20:20。');
+    must(!preferredStart || slotGroup(preferredStart) === group.id, '指定预约点必须属于所选场次。');
+  }
+  const date = bookingDate || new Date(Date.parse(chinaDate()) + daysAhead * 86400000).toISOString().slice(0, 10);
+  if (action !== 'history') validDate(date);
+  must(a.notify == null || [true, false, 'true', 'false'].includes(a.notify), 'notify 必须是 true 或 false。');
+  must(a.logDetail == null || ['完整', '摘要'].includes(a.logDetail), 'logDetail 应为 完整 或 摘要。');
+  const cfg = { cookie: String(a.cookie || ''), action, date, group, daysAhead, bookingDate, preferredStart,
+    venueId: String(a.venueId || '').trim(), phone: String(a.phone || '').trim(), notify: a.notify !== false && a.notify !== 'false',
+    logDetail: a.logDetail === '摘要' ? '摘要' : '完整' };
+  must(cfg.cookie.trim(), '凭证不能为空。请在 Loon 脚本参数填写 cookie；订阅模式先运行 action=setup 保存 Cookie。');
+  return cfg;
+}
+function saveConfiguration(cfg) {
+  rememberSecret(cfg.cookie);
+  const account = parseCredentials({ credentials: cfg.cookie });
+  for (const secret of Object.values(account.cookies)) rememberSecret(secret);
+  const saved = {};
+  for (const key of SETTING_KEYS) saved[key] = key === 'session' ? cfg.group.id : cfg[key];
+  writeJSON(SETTINGS_KEY, saved);
+  logEvent('INFO', 'SETTINGS_SAVED', { daysAhead: cfg.daysAhead, bookingDate: cfg.bookingDate,
+    session: cfg.group.name, hasSid: !!account.cookies.sid, hasBpmSid: !!account.cookies.BPM_SID });
+  finish('配置已保存到本机', `默认预约${cfg.daysAhead === 0 ? '当天' : cfg.daysAhead + '天后'} ${cfg.group.name}。\n本次没有访问学校或提交预约。请运行 action=query 检查登录与名额，再运行 action=book 或等待定时任务。`);
+}
+
+function sessionState(cookie) {
+  rememberSecret(cookie);
+  const account = parseCredentials({ credentials: cookie });
+  const sourceCookies = JSON.stringify(account.cookies);
+  for (const secret of Object.values(account.cookies)) rememberSecret(secret);
+  const cached = readJSON(PREFIX + 'session', null);
+  if (cached && cached.sourceCookies === sourceCookies && cached.cookies && cached.userId) {
+    account.cookies = { ...cached.cookies };
+    account.userId = String(cached.userId);
+    for (const secret of Object.values(account.cookies)) rememberSecret(secret);
+  }
+  const saveSession = () => {
+    for (const secret of [account.authorization, ...Object.values(account.cookies)]) rememberSecret(secret);
+    if (account.userId) writeJSON(PREFIX + 'session', { sourceCookies, cookies: account.cookies, userId: account.userId });
+  };
+  return { account, saveSession };
+}
+function makeStore(account, saveSession) {
+  const key = PREFIX + 'history.' + encodeURIComponent(account.userId);
+  const history = readJSON(key, []);
+  must(Array.isArray(history) && history.every(r => r && r.userId === account.userId && r.id && r.date && r.venueId && r.state),
+    '本地预约记录格式异常，已停止自动提交。请先核对学校记录。');
+  for (const record of history) {
+    if (['saving', 'form_saved', 'submitting'].includes(record.state)) {
+      record.state = 'uncertain';
+      record.message = '上次执行被中断，请在学校原平台核对；本场次不会自动重复提交。';
+    }
+  }
+  const store = { data: { account, history }, save() {
+    assertLock();
+    writeJSON(key, history);
+    saveSession();
+  } };
+  store.save();
+  return store;
+}
+function matchingRecord(history, config, venueId) {
+  return history.find(r => r.date === config.date && r.venueId === venueId && r.group === config.group.id && r.state !== 'preflight_failed');
+}
+async function main(input) {
+  phase('解析脚本参数');
+  runtimeConfig = configuration(input);
+  const cfg = runtimeConfig;
+  if (trace) trace.entry = cfg.action;
+  logEvent('INFO', 'CONFIG', { action: cfg.action, bookingDate: cfg.date, todayInChina: chinaDate(),
+    session: cfg.group?.name, preferredStart: cfg.preferredStart || '(自动选择)', venueId: cfg.venueId || '(自动选择)',
+    cookieProvided: !!cfg.cookie.trim(), notify: cfg.notify, logDetail: cfg.logDetail });
+  if (cfg.action === 'setup') return saveConfiguration(cfg);
+  const { account, saveSession } = sessionState(cfg.cookie);
+  logEvent('INFO', 'COOKIE_FIELDS', { hasSid: !!account.cookies.sid, hasBpmSid: !!account.cookies.BPM_SID });
+  const client = new SchoolClient(account, { onChange: saveSession });
+  await client.session();
+  phase('获取账号锁');
+  acquireLock(account.userId);
+  const store = makeStore(account, saveSession);
+  logEvent('INFO', 'LOCAL_HISTORY', { count: store.data.history.length });
+  const service = new BookingService(store);
+  if (cfg.action === 'history') {
+    const records = service.history().slice(0, 8);
+    if (!records.length) return finish('暂无脚本预约记录', '这里只显示本脚本在此设备上的记录；网页或学校原平台的申请请到原平台查看。');
+    const latest = records[0];
+    try { latest.verification = await client.verifyRecord(latest); store.save(); }
+    catch (error) { logEvent('WARN', '状态核对失败', error.message); }
+    return finish('最近预约记录', records.map(r => `${r.date} ${r.start}-${r.end} ${r.venueName}\n${r.state === 'submitted' ? '已提交（不代表审批通过）' : '待核对；已阻止自动重试'} · ${r.id}\n${r.verification?.message || r.message}`).join('\n\n'));
+  }
+  await client.init();
+  const venue = cfg.venueId ? account.venues.find(v => v.id === cfg.venueId) : account.venues.length === 1 ? account.venues[0] : null;
+  if (!venue) return finish('请选择场地', '在脚本参数填写 venueId，可选场地：\n' + account.venues.map(v => `${v.name}：${v.id}`).join('\n'));
+  const previous = matchingRecord(store.data.history, cfg, venue.id);
+  if (cfg.action === 'book' && previous) {
+    logEvent('WARN', 'DUPLICATE_SKIP', { recordId: previous.id, date: previous.date, group: previous.group, state: previous.state, stage: previous.stage });
+    return finish(previous.state === 'submitted' ? '已提交，跳过重复预约' : '上次结果待核对', `${cfg.date} ${cfg.group.name} ${venue.name}\n申请编号：${previous.id}\n${previous.state === 'submitted' ? '本设备已有该账号同场次的提交记录。最终审批以学校为准。' : '上次提交可能已到达学校，已停止自动重试。请在学校原平台核对。'}`);
+  }
+  const available = await service.availability(cfg.date, venue.id);
+  const choices = available.slots.filter(s => s.group === cfg.group.id && s.available && slotIsFuture(cfg.date, s.start) && (!cfg.preferredStart || s.start === cfg.preferredStart))
+    .sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end) || a.id.localeCompare(b.id));
+  const selected = choices[0];
+  phase('选择预约点', { totalSlots: available.slots.length, matchingAvailableFutureSlots: choices.length,
+    selected: selected ? { id: selected.id, start: selected.start, end: selected.end, group: selected.group } : null });
+  const summary = `${account.name || '当前账号'} · ${available.venue.name}\n${cfg.date} ${cfg.group.name}（${cfg.group.start}-${cfg.group.end}）`;
+  if (cfg.action === 'query') {
+    return finish('查询完成（未提交预约）', summary + '\n' + (selected ? `将选择 ${selected.start}-${selected.end}；符合条件的可用点 ${choices.length} 个。` : '所选场次或指定预约点暂无未开始的可用名额。') +
+      (previous ? '\n本场次已有本地记录，预约时将自动跳过。' : '') + '\n学校须知：\n' + (available.notice || '请在学校原平台阅读场馆使用须知。') + '\n确认设置后运行 action=book 或等待定时任务。');
+  }
+  if (!selected) return finish('暂无可预约名额', summary + (cfg.preferredStart ? `\n指定预约点：${cfg.preferredStart}` : '') + '\n预约点可能已开始或无名额；本次未提交，不会改约其他场次。');
+  phase('提交前复查');
+  const result = await service.submit({ contextId: available.contextId, slotId: selected.id, phone: cfg.phone, noticeAccepted: true });
+  logEvent('INFO', 'BOOKING_RESULT', { id: result.record.id, state: result.record.state, stage: result.record.stage,
+    needsReview: result.needsReview, verification: result.record.verification });
+  if (result.needsReview) return finish('提交结果待核对', summary + '\n' + result.record.message + '\n申请编号：' + result.record.id + '\n后续定时执行不会自动重复提交该场次。');
+  const verification = result.record.verification;
+  const verified = verification?.saved && (verification.progressed || verification.archived);
+  finish(verified ? '预约申请已提交' : '接口已受理，状态待核对', summary + `\n预约点：${selected.start}-${selected.end}\n申请编号：${result.record.id}\n` +
+    result.record.message + '\n' + (result.record.verification?.message || '') + '\n最终审批以学校原平台为准。');
+}
+try {
+  const input = readArguments();
+  if (input.action === 'logs') {
+    showTraceHistory();
+  } else {
+    beginTrace();
+    setTimeout(() => finish('执行超时', `最后阶段：${diagnosticPhase}\n本次执行已停止；如已开始提交，请先在学校原平台核对。`), 400000);
+    main(input).catch(reportError);
+  }
+} catch (error) {
+  if (!trace) beginTrace();
+  reportError(error);
+}
+
+})();

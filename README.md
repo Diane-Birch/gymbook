@@ -1,1 +1,103 @@
-# gymbook
+# GymBook · Loon 单文件脚本
+
+版本 **1.1.0**。西南林业大学共享健身房预约，运行文件只有 `gymbook.js`，无需安装插件或复制本地 JS。默认预约北京时间**当天（daysAhead=0）的晚间场次（20:00–21:50）**，选择尚未开始的第一个可用预约点。实际预约时段以学校接口返回为准。
+
+## 直接使用远程 JS（推荐）
+
+在 Loon 新建脚本，填写这些字段：
+
+| 字段 | 内容 |
+| --- | --- |
+| 名称 / Tag | GymBook |
+| 类型 | Cron（定时脚本） |
+| 脚本位置 | Remote / 远程 URL |
+| 脚本链接 | `https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js` |
+| Cron | `0 8 * * *`（设备时区，每天 08:00；示例时间，可自行修改） |
+| 超时 | 420 秒 |
+| 调试 / Debug | 开启，用于保留完整接口日志 |
+
+首次检查时，**参数**填写下列 JSON，将占位符换成你自己的 Cookie：
+
+```json
+{"action":"query","cookie":"sid=你的sid; BPM_SID=你的BPM_SID","daysAhead":0,"session":"晚间"}
+```
+
+运行后应显示“查询完成（未提交预约）”，并在运行记录中看到接口日志。确认日期、场地和学校须知后，将 `"action":"query"` 改成 `"action":"book"`，保存并启用定时任务。**手动执行 book 也会立即提交申请。** 若一直保留 query，定时任务只会查询。
+
+支持直接把 `sid=...; BPM_SID=...` 当参数粘贴，此时默认执行预约。首次检查建议使用上面的 query JSON。
+
+Cookie 从已登录的 `xg.swfu.edu.cn` 请求头复制。建议将同一次登录的 `sid` 和 `BPM_SID` 用分号合并；脚本允许只有一个，但实际是否有效由学校登录接口判断。`Hm_lvt_...` 等统计 Cookie 无需填写。学校登录失效时更新 Loon 参数即可，GitHub 文件保持不变。
+
+## 使用“脚本订阅”入口
+
+Loon 的“脚本链接”接收 JS；“脚本订阅”接收包含任务配置的文本。两个链接用途不同：
+
+| 入口 | 链接 |
+| --- | --- |
+| 单个脚本的远程地址 | [gymbook.js](https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js) |
+| 脚本订阅地址 | [GymBook.list](https://raw.githubusercontent.com/Diane-Birch/gymbook/main/GymBook.list) |
+
+`GymBook.list` 只是任务清单，其中预约、查询、历史、日志四个入口全部调用同一个 `gymbook.js`。无需下载四份脚本。
+
+订阅使用本机保存的 Cookie。**先配置，再添加订阅**：
+
+1. 新建一个使用上述 JS 链接的 Generic（手动）脚本，开启 Debug，参数填：
+
+   ```json
+   {"action":"setup","cookie":"sid=你的sid; BPM_SID=你的BPM_SID","daysAhead":0,"bookingDate":"","session":"晚间"}
+   ```
+
+2. 手动运行一次，看到“配置已保存到本机”。setup 仅检查格式并保存，不访问学校、不提交预约。
+3. 将这个手动脚本参数改成 `{"action":"query"}`，执行查询，确认登录、日期、场地和学校须知。
+4. 添加上表的 `GymBook.list` 订阅。包含每天 08:00 预约，以及手动查询、历史、日志入口。Cron 按设备时区执行；08:00 不是保证的学校放号时间。
+
+以后更新 Cookie 或默认场次，重新运行 setup 即可。setup 会保留未提供的设置，清空固定日期请显式填写 `"bookingDate":""`。普通 book/query 参数只影响当次运行，不会修改保存的默认设置。新旧脚本共用本机预约历史与防重复记录；新版本不会自动导入旧插件的预约天数。
+
+也可直接在当前配置文件已有的 `[Script]` 段加入一条远程任务（仅保留一种定时方式）：
+
+```ini
+cron "0 8 * * *" then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js", `{"action":"book","cookie":"sid=你的sid; BPM_SID=你的BPM_SID","daysAhead":0}`) with tag="GymBook", timeout=420, debug=true
+```
+
+这段配置含你的 Cookie，仅保存在自己的 Loon 配置中。仓库源码和公开订阅保持不含个人凭证。
+
+## 参数
+
+| 参数 | 默认值 / 用途 |
+| --- | --- |
+| `action` | `book`：预约；`query`：只查询；`history`：本机申请记录并回查最近一条；`logs`：最近三次接口日志；`setup`：保存本机默认设置 |
+| `cookie` | 必填，或通过 setup 事先保存。显式传空值会报错，不回退到旧 Cookie |
+| `daysAhead` | `0` 当天；`1` 明天；范围 0–90，按北京时间计算 |
+| `bookingDate` | 空；固定日期 `YYYY-MM-DD` 优先于 daysAhead；过期会报错 |
+| `session` | `晚间`；另支持 上午、午后、下午、傍晚，以及 morning、afternoon、late-afternoon、evening、night |
+| `preferredStart` | 空，自动选择；可填 `20:20`，仅选择该起点且必须属于所选场次 |
+| `venueId` | 空，仅有一个场地时自动选择；多个场地时提示编号 |
+| `phone` | 空，默认读取学校账号联系方式 |
+| `notify` | `true`，发送运行结果通知 |
+| `logDetail` | `完整`，请求与响应正文；`摘要`只保留接口链路和状态 |
+
+## 接口日志与预约结果
+
+开启 Loon 的 Debug 后，脚本运行记录的 Log 包含启动版本、实际动作、预约日期、每次请求的方法/URL/请求头/请求体、响应状态/响应头/响应体、耗时和业务返回码。Cookie、Token 和常见个人信息字段会脱敏。超长单项正文上限 256 Ki 字符，会明确显示截断标记；本机缓存每次最近约 1 Mi 字符，保留三次运行。
+
+参数改成 `{"action":"logs"}` 可输出最近三次日志，无需 Cookie，也不访问学校。日志参数不会覆盖预约设置。
+
+“脚本已完成”只代表 JavaScript 结束。应查看最后的 `RUN_RESULT`：
+
+- **查询完成**：本次只查询，没有提交。
+- **预约申请已提交**：已完成三步提交，并回查到申请记录和流程进展；最终审批仍以学校为准。
+- **接口已受理，状态待核对 / 提交结果待核对**：结果未确认，需要查看学校原平台；脚本保留本机记录并阻止同场次盲目重试。
+- **更新 Cookie / 暂无名额 / 执行未完成**：失败原因和最后接口会写入日志。
+
+如果 Log 完全为空，请核对 Debug 已开启、实际脚本 URL 正确，以及 Loon 已下载到 v1.1.0。升级后仍没有 BOOT 行，则尚不能据此判断是学校拒绝还是脚本未正常加载。
+
+## 开发与验证
+
+```sh
+node build.mjs
+node --test test/loon.test.mjs
+```
+
+`src/` 和 `test/` 用于维护；Loon 只执行构建后的 `gymbook.js`。测试使用模拟学校接口，覆盖三步提交顺序、当天/跨日选择、登录失效、网络中断、重复保护、Cookie 轮换、参数持久化和日志脱敏；测试不会提交真实申请。实际 iPhone/Loon 调度和当前学校接口仍需设备运行验证。
+
+配置使用 [Loon 官方 Script 语法](https://nsloon.app/docs/Script/script_v2/)，要求 Loon 3.5.1 (983) 或以上。全程只请求 `https://xg.swfu.edu.cn`，不需要 MitM 或抓包规则。

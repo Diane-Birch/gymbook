@@ -1,0 +1,7 @@
+# GymBook 1.1.0 — Loon 3.5.1 (983)+
+# Only one JS file. First save Cookie locally with action=setup; see README.
+# Cron uses device timezone. 08:00 is an example, not a school release-time guarantee.
+cron "0 8 * * *" then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js", `{"action":"book"}`) with tag="GymBook · 每日预约", timeout=420, debug=true
+generic then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js", `{"action":"query"}`) with tag="GymBook · 查询", timeout=420, debug=true
+generic then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js", `{"action":"history"}`) with tag="GymBook · 预约记录", timeout=420, debug=true
+generic then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js", `{"action":"logs"}`) with tag="GymBook · 接口日志", timeout=60, debug=true
