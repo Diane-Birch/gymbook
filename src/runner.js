@@ -1,4 +1,5 @@
 function sessionState(cookie) {
+  const captureRevision = readJSON(SETTINGS_KEY, {}).captureRevision;
   rememberSecret(cookie);
   const account = parseCredentials({ credentials: cookie });
   const sourceCookies = JSON.stringify(account.cookies);
@@ -11,6 +12,8 @@ function sessionState(cookie) {
   }
   const saveSession = () => {
     for (const secret of [account.authorization, ...Object.values(account.cookies)]) rememberSecret(secret);
+    // A page refresh may replace credentials while this older task is awaiting HTTP.
+    if (readJSON(SETTINGS_KEY, {}).captureRevision !== captureRevision) return;
     if (account.userId) writeJSON(PREFIX + 'session', { sourceCookies, cookies: account.cookies, userId: account.userId });
   };
   return { account, saveSession };
@@ -93,7 +96,9 @@ async function main(input) {
   finish(verified ? '预约申请已提交' : '接口已受理，状态待核对', summary + `\n预约点：${selected.start}-${selected.end}\n申请编号：${result.record.id}\n` +
     result.record.message + '\n' + (result.record.verification?.message || '') + '\n最终审批以学校原平台为准。');
 }
-try {
+if ((typeof $request !== 'undefined' && $request) || (typeof $response !== 'undefined' && $response)) {
+  captureCookie();
+} else try {
   const input = readArguments();
   if (input.action === 'logs') {
     showTraceHistory();

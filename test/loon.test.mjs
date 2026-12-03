@@ -13,7 +13,7 @@ const writes = r => r.calls.filter(c => /saveHdcdsq$|dynamic\/save\/all$|savePro
 const records = (r, user = USER) => JSON.parse(r.storage.get(PREFIX + 'history.' + user) || '[]');
 async function run({ args = {}, name = 'GymBook · 立即预约', now = '2026-12-02T23:40:00Z', storage = new Map(),
   failure, taken = false, expired = false, user = USER, advance, rejectToday = false, failStore, multipleVenues = false, rotate = false,
-  rawArgument, transform, consoleFailure = false, notificationFailure = false } = {}) {
+  rawArgument, transform, httpContext = {}, consoleFailure = false, notificationFailure = false } = {}) {
   let current = Date.parse(now), slotReads = 0, saved = false, submitted = false, doneCount = 0;
   const calls = [], logs = [], notifications = [], timers = [];
   class Clock extends Date { constructor(...a) { super(...(a.length ? a : [current])); } static now() { return current; } }
@@ -60,7 +60,7 @@ async function run({ args = {}, name = 'GymBook · 立即预约', now = '2026-12
     $notification: { post: (...args) => { if (notificationFailure) throw new Error('notification unavailable'); notifications.push(args); } },
     console: { log: text => { if (consoleFailure) throw new Error('console unavailable'); logs.push(text); } },
     setTimeout: fn => { timers.push(fn); return timers.length; },
-    $done: result => { doneCount++; resolveDone(result); }
+    $done: result => { doneCount++; resolveDone(result); }, ...httpContext
   });
   vm.runInContext(script, ctx);
   const watchdog = setTimeout(() => resolveDone({ title: 'HARNESS TIMEOUT' }), 2000);
@@ -74,8 +74,8 @@ async function run({ args = {}, name = 'GymBook · 立即预约', now = '2026-12
 
 test('single JS has no external dependencies and subscription uses only this JS', () => {
   assert(!/\bimport\s|\bnew URL\(|\bAbortSignal\.|\brequire\(/.test(script));
-  const entries = subscription.split('\n').filter(l => /^(?:generic|cron) /.test(l));
-  assert.equal(entries.length, 4);
+  const entries = subscription.split('\n').filter(l => /^(?:generic|cron|response) /.test(l));
+  assert.equal(entries.length, 5);
   for (const entry of entries) {
     assert.match(entry, /debug=true/);
     assert.match(entry, /https:\/\/raw.githubusercontent.com\/Diane-Birch\/gymbook\/main\/gymbook.js/);
@@ -215,7 +215,7 @@ test('invalid action fails before network requests', async () => {
 test('every request has a response, full payload log, duration and matching sequence number', async () => {
   const r = await run({ name: 'remote-file.js' });
   const text = r.logs.join('\n');
-  assert.match(text, /GymBook v1\.1\.0.*BOOT/);
+  assert.match(text, /GymBook v1\.2\.0.*BOOT/);
   assert.match(text, /RUN_START/); assert.match(text, /RUN_RESULT/);
   for (let i = 1; i <= r.calls.length; i++) {
     assert(text.includes(`#${i} REQUEST `)); assert(text.includes(`#${i} RESPONSE `));
@@ -394,4 +394,168 @@ test('subscription actions use saved settings and history never submits again', 
     const r = await run({ storage: setup.storage, rawArgument });
     assert.equal(writes(r).length, JSON.parse(rawArgument).action === 'book' ? 3 : 0);
   }
+});
+
+function bookingPage(cookie = 'sid=page-session; BPM_SID=page-bpm', response = {}, request = {}) {
+  return {
+    $request: { url: 'https://xg.swfu.edu.cn/ydxg/api/yl-ground-facilities/openapi/' + USER + '/getInitDataSource?cdlx=3',
+      method: 'GET', headers: { Cookie: cookie }, ...request },
+    $response: { status: 200, headers: {}, body: JSON.stringify({ code: 200, data: { jycdxx: [{ DM: 'venue-1', MC: '测试场地' }] } }), ...response }
+  };
+}
+const settings = r => JSON.parse(r.storage.get(PREFIX + 'remoteSettings') || '{}');
+
+test('page capture saves both cookies, passes response through and never starts booking', async () => {
+  const httpContext = bookingPage();
+  const before = JSON.stringify(httpContext);
+  const r = await run({ httpContext, rawArgument: '{"action":"book"}' });
+  assert.equal(r.calls.length, 0); assert.equal(JSON.stringify(r.result), '{}');
+  assert.equal(JSON.stringify(httpContext), before);
+  assert.equal(settings(r).cookie, 'sid=page-session; BPM_SID=page-bpm');
+  assert.match(r.notifications[0][1], /Cookie 已自动更新/);
+  assert.match(r.logs.join('\n'), /COOKIE_CAPTURE.*SAVED/);
+  assert(!r.logs.join('\n').includes('page-session')); assert(!r.logs.join('\n').includes('page-bpm'));
+  assert(!r.storage.has(PREFIX + 'traceIndex'));
+  const cron = await run({ storage: r.storage, rawArgument: '{"action":"book"}' });
+  assert.match(cron.calls[0].request.headers.Cookie, /sid=page-session/);
+  assert.equal(writes(cron).length, 3);
+  assert.equal(writes(cron)[0].body.cdjysjdDTO[0].kssj, '2026-12-03 20:14');
+});
+
+test('capture preserves booking settings, transaction journals and recent logs', async () => {
+  const initial = await run({ args: { action: 'setup', daysAhead: 2, preferredStart: '20:16', phone: '13800000000' } });
+  initial.storage.set(PREFIX + 'history.' + USER, '[{"state":"uncertain"}]');
+  const oldTraceIndex = initial.storage.get(PREFIX + 'traceIndex');
+  const r = await run({ storage: initial.storage, httpContext: bookingPage() });
+  assert.equal(settings(r).daysAhead, 2); assert.equal(settings(r).preferredStart, '20:16');
+  assert.equal(settings(r).phone, '13800000000');
+  assert.equal(r.storage.get(PREFIX + 'history.' + USER), '[{"state":"uncertain"}]');
+  assert.equal(r.storage.get(PREFIX + 'traceIndex'), oldTraceIndex);
+});
+
+test('header names ignore case and repeated cookie headers exclude unrelated cookies', async () => {
+  const r = await run({ httpContext: bookingPage('', {}, { headers: { cOoKiE: ['sid=page-session', 'BPM_SID=page-bpm', 'analytics=private-tracking'] } }) });
+  assert.equal(settings(r).cookie, 'sid=page-session; BPM_SID=page-bpm');
+  assert(!JSON.stringify([...r.storage]).includes('private-tracking'));
+});
+
+test('captured response applies rotated cookies and respects deleted cookies', async () => {
+  const r = await run({ httpContext: bookingPage('sid=old-page; BPM_SID=old-bpm', {
+    headers: { 'sEt-CoOkIe': 'sid=fresh-page; Expires=Thu, 03 Dec 2037 00:00:00 GMT; Path=/, BPM_SID=; Max-Age=0; Path=/' }
+  }) });
+  assert.equal(settings(r).cookie, 'sid=fresh-page');
+  const session = JSON.parse(r.storage.get(PREFIX + 'session'));
+  assert.deepEqual(session.cookies, { sid: 'fresh-page' });
+  assert(!r.logs.join('\n').includes('fresh-page'));
+});
+
+test('HTTP failures, logged-out bodies and unexpected response shapes keep old credentials', async () => {
+  const initial = await run({ args: { action: 'setup' } });
+  const before = JSON.stringify([...initial.storage]);
+  for (const response of [
+    { status: 302 }, { status: 401 }, { status: 500 }, { body: '<html>Login required</html>' },
+    { body: '{}' }, { body: '{"code":401,"message":"登录失效"}' },
+    { body: '{"code":200,"data":{}}' }, { body: '{"code":200,"meta":{"success":false},"data":{"jycdxx":[]}}' }
+  ]) {
+    const r = await run({ storage: initial.storage, httpContext: bookingPage('sid=expired', response) });
+    assert.equal(r.calls.length, 0); assert.equal(JSON.stringify(r.result), '{}');
+    assert.equal(JSON.stringify([...r.storage]), before); assert.equal(r.notifications.length, 0);
+  }
+});
+
+test('capture ignores foreign hosts, unrelated school APIs and request-only contexts', async () => {
+  const initial = await run({ args: { action: 'setup' } });
+  const before = JSON.stringify([...initial.storage]);
+  const page = bookingPage();
+  for (const httpContext of [
+    bookingPage('', {}, { url: page.$request.url.replace('xg.swfu.edu.cn', 'xg.swfu.edu.cn.evil.example') }),
+    bookingPage('', {}, { url: page.$request.url.replace('https:', 'http:') }),
+    bookingPage('', {}, { url: 'https://xg.swfu.edu.cn/ydxg/tryLoginUserInfo' }),
+    { $request: page.$request }, { $response: page.$response }
+  ]) {
+    const r = await run({ storage: initial.storage, httpContext });
+    assert.equal(r.calls.length, 0); assert.equal(JSON.stringify(r.result), '{}');
+    assert.equal(JSON.stringify([...r.storage]), before);
+  }
+});
+
+test('empty or fully deleted captured cookies cannot erase existing credentials', async () => {
+  const initial = await run({ args: { action: 'setup' } });
+  const before = settings(initial).cookie;
+  for (const httpContext of [bookingPage('analytics=tracking'), bookingPage('', {}, { headers: {} }),
+    bookingPage('sid=deleted', { headers: { 'Set-Cookie': 'sid=; Max-Age=0' } })]) {
+    const r = await run({ storage: initial.storage, httpContext });
+    assert.equal(settings(r).cookie, before); assert.equal(r.notifications.length, 0);
+  }
+});
+
+test('a new page account never inherits the previous account BPM_SID', async () => {
+  const old = await run();
+  const r = await run({ storage: old.storage,
+    httpContext: bookingPage('sid=second-page', {}, { url: bookingPage().$request.url.replace(USER, 'second-student') }) });
+  assert.equal(settings(r).cookie, 'sid=second-page');
+  assert.equal(JSON.parse(r.storage.get(PREFIX + 'session')).userId, 'second-student');
+  const cron = await run({ storage: r.storage, rawArgument: null, user: 'second-student' });
+  assert.equal(cron.calls[0].request.headers.Cookie, 'sid=second-page');
+  assert.equal(records(cron).length, 1); assert.equal(records(cron, 'second-student').length, 1);
+});
+
+test('unchanged capture is silent and does not rewrite settings', async () => {
+  const initial = await run({ httpContext: bookingPage() });
+  const before = JSON.stringify([...initial.storage]);
+  const r = await run({ storage: initial.storage, httpContext: bookingPage() });
+  assert.equal(JSON.stringify([...r.storage]), before);
+  assert.equal(r.notifications.length, 0); assert.match(r.logs.join('\n'), /UNCHANGED/);
+});
+
+test('capture repairs a stale rotated session even when configured cookie is identical', async () => {
+  const initial = await run({ httpContext: bookingPage() });
+  const cached = JSON.parse(initial.storage.get(PREFIX + 'session'));
+  cached.cookies = { sid: 'expired-cache', BPM_SID: 'expired-bpm' };
+  initial.storage.set(PREFIX + 'session', JSON.stringify(cached));
+  const r = await run({ storage: initial.storage, httpContext: bookingPage() });
+  const cron = await run({ storage: r.storage, rawArgument: '{"action":"query"}' });
+  assert.equal(cron.calls[0].request.headers.Cookie, 'sid=page-session; BPM_SID=page-bpm');
+});
+
+test('capture store failures pass traffic through and never announce success', async () => {
+  for (const suffix of ['session', 'remoteSettings']) {
+    const r = await run({ httpContext: bookingPage(), failStore: key => key === PREFIX + suffix });
+    assert.equal(r.calls.length, 0); assert.equal(JSON.stringify(r.result), '{}');
+    assert(!settings(r).cookie); assert.match(r.notifications[0][1], /保存失败/);
+    assert(!r.logs.join('\n').includes('page-session'));
+  }
+});
+
+test('capture notification or logging failure does not disrupt the school response', async () => {
+  for (const options of [{ notificationFailure: true }, { consoleFailure: true }]) {
+    const r = await run({ ...options, httpContext: bookingPage() });
+    assert.equal(JSON.stringify(r.result), '{}'); assert.equal(settings(r).cookie, 'sid=page-session; BPM_SID=page-bpm');
+  }
+});
+
+test('an in-flight old task cannot overwrite a newer captured session', async () => {
+  const initial = await run({ args: { action: 'setup' } });
+  const newSession = { sourceCookies: '{"sid":"page-fresh"}', cookies: { sid: 'page-fresh' }, userId: USER };
+  await run({ storage: initial.storage, transform: (path) => {
+    if (!path.endsWith('saveHdcdsq')) return;
+    initial.storage.set(PREFIX + 'remoteSettings', JSON.stringify({ ...settings(initial), cookie: 'sid=page-fresh', captureRevision: 'new-page-revision' }));
+    initial.storage.set(PREFIX + 'session', JSON.stringify(newSession));
+  } });
+  assert.deepEqual(JSON.parse(initial.storage.get(PREFIX + 'session')), newSession);
+});
+
+test('auto-capture subscription rule includes the school host and response body', () => {
+  const rule = subscription.split('\n').find(l => l.startsWith('response '));
+  assert.match(rule, /requires_body=true/);
+  assert.match(rule, /"action":"capture"/);
+  assert.match(subscription, /^hostname = xg\.swfu\.edu\.cn$/m);
+  const pattern = new RegExp(rule.split('~= /')[1].split('/ then')[0]);
+  assert(pattern.test(bookingPage().$request.url));
+  assert(!pattern.test(bookingPage().$request.url.replace('xg.swfu.edu.cn', 'evil.example')));
+});
+
+test('null HTTP globals in a Cron runtime do not switch booking into capture mode', async () => {
+  const r = await run({ httpContext: { $request: null, $response: null } });
+  assert.equal(writes(r).length, 3); assert.match(r.logs.join('\n'), /BOOT/);
 });

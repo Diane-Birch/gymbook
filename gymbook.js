@@ -1,13 +1,14 @@
-/* GymBook Loon 1.1.0 — single-file remote script.
+/* GymBook Loon 1.2.0 — single-file remote script.
  * https://github.com/Diane-Birch/gymbook
  * Loon argument: {"cookie":"sid=YOUR_SID; BPM_SID=YOUR_BPM_SID","action":"book"}
  * Default: book today (Asia/Shanghai), night session. Enable debug logging.
  * Actions: setup (save locally), query, book, history, logs.
+ * HTTP response entry: capture Cookie after the booking page loads successfully.
  * Credentials belong in Loon arguments, never in this public source file.
  */
 (function () {
 "use strict";
-const VERSION = "1.1.0";
+const VERSION = "1.2.0";
 const ENTRY_ACTION = "remote";
 const SCHOOL = 'https://xg.swfu.edu.cn';
 const ROOT = '/ydxg/';
@@ -630,7 +631,7 @@ function configuration(input) {
   const cfg = { cookie: String(a.cookie || ''), action, date, group, daysAhead, bookingDate, preferredStart,
     venueId: String(a.venueId || '').trim(), phone: String(a.phone || '').trim(), notify: a.notify !== false && a.notify !== 'false',
     logDetail: a.logDetail === '摘要' ? '摘要' : '完整' };
-  must(cfg.cookie.trim(), '凭证不能为空。请在 Loon 脚本参数填写 cookie；订阅模式先运行 action=setup 保存 Cookie。');
+  must(cfg.cookie.trim(), '凭证不能为空。请开启自动获取规则后登录并打开学校预约页面；也可在脚本参数填写 cookie 或运行 action=setup 保存。');
   return cfg;
 }
 function saveConfiguration(cfg) {
@@ -645,7 +646,74 @@ function saveConfiguration(cfg) {
   finish('配置已保存到本机', `默认预约${cfg.daysAhead === 0 ? '当天' : cfg.daysAhead + '天后'} ${cfg.group.name}。\n本次没有访问学校或提交预约。请运行 action=query 检查登录与名额，再运行 action=book 或等待定时任务。`);
 }
 
+// Observe a successful booking-page response. Never modify traffic or submit here.
+function captureCookie() {
+  const captureLog = message => emitLog(`[GymBook v${VERSION}] COOKIE_CAPTURE | ${message}`);
+  let notify = true;
+  try {
+    const request = typeof $request === 'undefined' ? null : $request;
+    const response = typeof $response === 'undefined' ? null : $response;
+    const matched = String(request?.url || '').match(/^https:\/\/xg\.swfu\.edu\.cn\/ydxg\/api\/yl-ground-facilities\/openapi\/([A-Za-z0-9_-]+)\/getInitDataSource(?:\?[^#]*)?$/);
+    if (!matched || !response) { captureLog('SKIP：不是预约页面初始化响应。'); return; }
+    if (Number(response.status) !== 200) { captureLog('SKIP：学校 HTTP 响应未成功，保留原 Cookie。'); return; }
+    let json;
+    try { json = JSON.parse(response.body); }
+    catch { captureLog('SKIP：学校未返回 JSON，保留原 Cookie。'); return; }
+    if (Number(json?.code) !== 200 || json?.meta?.success === false || !Array.isArray(json?.data?.jycdxx)) {
+      captureLog('SKIP：未确认预约页面加载成功，保留原 Cookie。'); return;
+    }
+    const headers = request.headers || {};
+    const cookieHeader = Object.keys(headers).filter(k => k.toLowerCase() === 'cookie')
+      .flatMap(k => [].concat(headers[k])).join('; ');
+    rememberSecret(cookieHeader);
+    // Start from THIS request only: never combine a new account with an old cookie.
+    const cookies = {};
+    for (const name of ['sid', 'BPM_SID']) {
+      const value = parseCookieHeader(cookieHeader)[name];
+      if (value) { cookies[name] = value; rememberSecret(value); }
+    }
+    // Apply rotation/deletion cookies returned by this same successful response.
+    for (const raw of splitSetCookie(response.headers || {})) {
+      const pair = raw.split(';')[0];
+      const at = pair.indexOf('=');
+      const name = pair.slice(0, at);
+      if (/max-age=0(?:;|$)/i.test(raw)) delete cookies[name];
+      else cookies[name] = pair.slice(at + 1);
+    }
+    const cookie = ['sid', 'BPM_SID'].filter(k => cookies[k]).map(k => k + '=' + cookies[k]).join('; ');
+    if (!cookie) { captureLog('SKIP：未获取到 sid / BPM_SID，保留原 Cookie。'); return; }
+    const account = parseCredentials({ credentials: cookie });
+    const sourceCookies = JSON.stringify(account.cookies);
+    const stored = readJSON(SETTINGS_KEY, {});
+    must(stored && typeof stored === 'object' && !Array.isArray(stored), '本机配置格式异常，未覆盖原配置。');
+    notify = stored.notify !== false && stored.notify !== 'false';
+    let cached;
+    try { cached = readJSON(PREFIX + 'session', null); } catch { cached = null; }
+    const sameSession = cached?.sourceCookies === sourceCookies && cached.userId === matched[1] &&
+      ['sid', 'BPM_SID'].every(k => cached.cookies?.[k] === account.cookies[k]);
+    if (stored.cookie === cookie && sameSession) { captureLog('UNCHANGED：本机 Cookie 已是当前值。'); return; }
+    // Write the matching session first. If settings fail, a different source cannot use it.
+    writeJSON(PREFIX + 'session', { sourceCookies, cookies: account.cookies, userId: matched[1] });
+    writeJSON(SETTINGS_KEY, { ...stored, cookie, captureRevision: randomUUID(), capturedAt: new Date().toISOString() });
+    captureLog(`SAVED：已自动更新；sid=${!!account.cookies.sid}，BPM_SID=${!!account.cookies.BPM_SID}；本次未提交预约。`);
+    if (notify && typeof $notification !== 'undefined') {
+      try { $notification.post('GymBook', 'Cookie 已自动更新', '已从预约页面保存登录信息，订阅任务会自动使用。本次只更新 Cookie。'); }
+      catch { captureLog('通知发送失败，Cookie 已保存；可运行查询确认。'); }
+    }
+  } catch (error) {
+    // Never echo intercepted traffic, credentials, or parser input in diagnostics.
+    captureLog('ERROR：自动保存失败，请检查本机存储和 Cookie 格式；预约页面继续正常加载。');
+    if (notify && typeof $notification !== 'undefined') {
+      try { $notification.post('GymBook', 'Cookie 自动保存失败', '请查看该脚本运行日志，或用 setup 参数手动更新。'); } catch { /* Pass traffic through. */ }
+    }
+  } finally {
+    done = true;
+    $done({});
+  }
+}
+
 function sessionState(cookie) {
+  const captureRevision = readJSON(SETTINGS_KEY, {}).captureRevision;
   rememberSecret(cookie);
   const account = parseCredentials({ credentials: cookie });
   const sourceCookies = JSON.stringify(account.cookies);
@@ -658,6 +726,8 @@ function sessionState(cookie) {
   }
   const saveSession = () => {
     for (const secret of [account.authorization, ...Object.values(account.cookies)]) rememberSecret(secret);
+    // A page refresh may replace credentials while this older task is awaiting HTTP.
+    if (readJSON(SETTINGS_KEY, {}).captureRevision !== captureRevision) return;
     if (account.userId) writeJSON(PREFIX + 'session', { sourceCookies, cookies: account.cookies, userId: account.userId });
   };
   return { account, saveSession };
@@ -740,7 +810,9 @@ async function main(input) {
   finish(verified ? '预约申请已提交' : '接口已受理，状态待核对', summary + `\n预约点：${selected.start}-${selected.end}\n申请编号：${result.record.id}\n` +
     result.record.message + '\n' + (result.record.verification?.message || '') + '\n最终审批以学校原平台为准。');
 }
-try {
+if ((typeof $request !== 'undefined' && $request) || (typeof $response !== 'undefined' && $response)) {
+  captureCookie();
+} else try {
   const input = readArguments();
   if (input.action === 'logs') {
     showTraceHistory();

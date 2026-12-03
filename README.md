@@ -1,6 +1,24 @@
 # GymBook · Loon 单文件脚本
 
-版本 **1.1.0**。西南林业大学共享健身房预约，运行文件只有 `gymbook.js`，无需安装插件或复制本地 JS。默认预约北京时间**当天（daysAhead=0）的晚间场次（20:00–21:50）**，选择尚未开始的第一个可用预约点。实际预约时段以学校接口返回为准。
+版本 **1.2.0**。西南林业大学共享健身房预约，运行文件只有 `gymbook.js`，无需安装插件或复制本地 JS。默认预约北京时间**当天（daysAhead=0）的晚间场次（20:00–21:50）**，选择尚未开始的第一个可用预约点。实际预约时段以学校接口返回为准。
+
+## 打开预约页面自动更新 Cookie（推荐）
+
+已经订阅 `GymBook.list` 的用户，更新原订阅即可获得“GymBook · 自动更新 Cookie”响应重写规则。新版清单的 JS 地址带有 `?v=1.2.0`，用于避开旧版本缓存，所有任务仍使用同一个 JS 文件。
+
+1. 更新 [GymBook.list 订阅](https://raw.githubusercontent.com/Diane-Birch/gymbook/main/GymBook.list)。
+2. 开启 Loon 的脚本与 MitM，确认 Loon 的 CA 证书已经安装并在 iOS 中完全信任。清单已声明 `hostname = xg.swfu.edu.cn`，确认该域名出现在 MitM 生效列表中；若有排除该域名的配置，需调整排除项。
+3. 保持 Loon 运行，在钉钉或浏览器中登录学校系统，进入**共享健身房预约表单**，等场地列表加载出来。若页面原本已打开，重新进入或刷新一次。
+4. Cookie 发生变化时，会提示 **“GymBook / Cookie 已自动更新”**。相同值再次进入页面时只记录 `UNCHANGED`，避免重复通知。关闭了通知时，可在“自动更新 Cookie”运行日志中确认 `SAVED`。
+5. 运行 **GymBook · 查询** 检查登录和预约设置；后续定时任务直接使用保存的 Cookie。
+
+首次使用也能通过此方式保存 Cookie，无需先运行 setup。学校会话过期时，先在学校完成重新登录，再打开预约页面；脚本不会自动登录或绕过学校认证。
+
+规则只观察预约页面的 `getInitDataSource` 成功响应：HTTP 200、业务 code=200 且存在场地列表时，提取该请求的 `sid` / `BPM_SID`，合并同一响应返回的 Cookie 轮换信息，保存到本机。失败响应、登录页、无有效 Cookie 的请求不会覆盖原配置。整个获取过程不发起额外接口调用、不提交预约，原始请求和响应原样放行；预约日期、场次和历史记录保留。
+
+已有独立 Cron 脚本的用户，自动获取规则生效后，将定时任务的参数改为 `{"action":"book"}`（可保留 daysAhead/session 等预约选项），使其读取本机 Cookie。参数里手工填写的 cookie 优先级更高，会覆盖自动获取的值。之前用于 setup 的手动脚本仅在确需手工更新时运行。
+
+如果只有打开学校首页，没有进入预约表单，可能不会触发此规则。无通知时，查看自动更新入口的日志；没有日志则核对规则是否启用、MitM 证书和域名、页面是否重新发出了初始化请求。只需让 `xg.swfu.edu.cn` 的流量经过 Loon，无需开启额外的抓包记录。
 
 ## 直接使用远程 JS（推荐）
 
@@ -37,9 +55,9 @@ Loon 的“脚本链接”接收 JS；“脚本订阅”接收包含任务配置
 | 单个脚本的远程地址 | [gymbook.js](https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js) |
 | 脚本订阅地址 | [GymBook.list](https://raw.githubusercontent.com/Diane-Birch/gymbook/main/GymBook.list) |
 
-`GymBook.list` 只是任务清单，其中预约、查询、历史、日志四个入口全部调用同一个 `gymbook.js`。无需下载四份脚本。
+`GymBook.list` 是任务清单，其中自动获取 Cookie、预约、查询、历史、日志五个入口全部调用同一个 `gymbook.js`。无需下载多份脚本。
 
-订阅使用本机保存的 Cookie。**先配置，再添加订阅**：
+订阅使用本机保存的 Cookie。推荐使用上面的自动获取方式；不启用自动获取时，也可按以下步骤手动保存：
 
 1. 新建一个使用上述 JS 链接的 Generic（手动）脚本，开启 Debug，参数填：
 
@@ -51,7 +69,7 @@ Loon 的“脚本链接”接收 JS；“脚本订阅”接收包含任务配置
 3. 将这个手动脚本参数改成 `{"action":"query"}`，执行查询，确认登录、日期、场地和学校须知。
 4. 添加上表的 `GymBook.list` 订阅。包含每天 08:00 预约，以及手动查询、历史、日志入口。Cron 按设备时区执行；08:00 不是保证的学校放号时间。
 
-以后更新 Cookie 或默认场次，重新运行 setup 即可。setup 会保留未提供的设置，清空固定日期请显式填写 `"bookingDate":""`。普通 book/query 参数只影响当次运行，不会修改保存的默认设置。新旧脚本共用本机预约历史与防重复记录；新版本不会自动导入旧插件的预约天数。
+手动更新 Cookie 或默认场次，可以重新运行 setup。setup 会保留未提供的设置，清空固定日期请显式填写 `"bookingDate":""`。普通 book/query 参数只影响当次运行，不会修改保存的默认设置。新旧脚本共用本机预约历史与防重复记录；新版本不会自动导入旧插件的预约天数。
 
 也可直接在当前配置文件已有的 `[Script]` 段加入一条远程任务（仅保留一种定时方式）：
 
@@ -66,7 +84,7 @@ cron "0 8 * * *" then script("https://raw.githubusercontent.com/Diane-Birch/gymb
 | 参数 | 默认值 / 用途 |
 | --- | --- |
 | `action` | `book`：预约；`query`：只查询；`history`：本机申请记录并回查最近一条；`logs`：最近三次接口日志；`setup`：保存本机默认设置 |
-| `cookie` | 必填，或通过 setup 事先保存。显式传空值会报错，不回退到旧 Cookie |
+| `cookie` | 在参数中填写，或打开预约页面自动获取 / 通过 setup 事先保存。显式传空值会报错，不回退到本机 Cookie |
 | `daysAhead` | `0` 当天；`1` 明天；范围 0–90，按北京时间计算 |
 | `bookingDate` | 空；固定日期 `YYYY-MM-DD` 优先于 daysAhead；过期会报错 |
 | `session` | `晚间`；另支持 上午、午后、下午、傍晚，以及 morning、afternoon、late-afternoon、evening、night |
@@ -89,7 +107,7 @@ cron "0 8 * * *" then script("https://raw.githubusercontent.com/Diane-Birch/gymb
 - **接口已受理，状态待核对 / 提交结果待核对**：结果未确认，需要查看学校原平台；脚本保留本机记录并阻止同场次盲目重试。
 - **更新 Cookie / 暂无名额 / 执行未完成**：失败原因和最后接口会写入日志。
 
-如果 Log 完全为空，请核对 Debug 已开启、实际脚本 URL 正确，以及 Loon 已下载到 v1.1.0。升级后仍没有 BOOT 行，则尚不能据此判断是学校拒绝还是脚本未正常加载。
+如果 Log 完全为空，请核对 Debug 已开启、实际脚本 URL 正确，以及 Loon 已下载到 v1.2.0。预约/查询任务会输出 BOOT，自动获取入口会输出 COOKIE_CAPTURE。升级后仍没有对应行，则尚不能据此判断是学校拒绝还是脚本未正常加载。自动获取的日志保存在其自身运行记录里，不占用最近三次预约/查询日志缓存。
 
 ## 开发与验证
 
@@ -98,6 +116,6 @@ node build.mjs
 node --test test/loon.test.mjs
 ```
 
-`src/` 和 `test/` 用于维护；Loon 只执行构建后的 `gymbook.js`。测试使用模拟学校接口，覆盖三步提交顺序、当天/跨日选择、登录失效、网络中断、重复保护、Cookie 轮换、参数持久化和日志脱敏；测试不会提交真实申请。实际 iPhone/Loon 调度和当前学校接口仍需设备运行验证。
+`src/` 和 `test/` 用于维护；Loon 只执行构建后的 `gymbook.js`。测试使用模拟学校接口，覆盖三步提交顺序、当天/跨日选择、登录失效、网络中断、重复保护、Cookie 轮换、参数持久化、日志脱敏，以及自动获取的成功/失效响应、账号切换、存储失败、旧任务并发写入和原响应放行；测试不会提交真实申请。实际 iPhone/Loon 调度和当前学校接口仍需设备运行验证。
 
-配置使用 [Loon 官方 Script 语法](https://nsloon.app/docs/Script/script_v2/)，要求 Loon 3.5.1 (983) 或以上。全程只请求 `https://xg.swfu.edu.cn`，不需要 MitM 或抓包规则。
+配置使用 [Loon 官方 Script 语法](https://nsloon.app/docs/Script/script_v2/)，要求 Loon 3.5.1 (983) 或以上。主动查询/预约只请求 `https://xg.swfu.edu.cn`。手动填写 Cookie 的模式无需 MitM；自动获取模式需要对该域名启用 [MitM](https://nsloon.app/docs/MitM/)。
