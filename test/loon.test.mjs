@@ -6,6 +6,7 @@ import vm from 'node:vm';
 const script = fs.readFileSync(new URL('../gymbook.js', import.meta.url), 'utf8');
 const subscription = fs.readFileSync(new URL('../GymBook.list', import.meta.url), 'utf8');
 const settingsPlugin = fs.readFileSync(new URL('../GymBook-Settings.plugin', import.meta.url), 'utf8');
+const datesPlugin = fs.readFileSync(new URL('../GymBook-Dates.plugin', import.meta.url), 'utf8');
 const ROOT = '/ydxg/';
 const PROCESS_ID = 'd0acaeca-20f1-42dc-abe9-b7883abacb66';
 const PREFIX = 'gymbook.loon.v1.';
@@ -15,7 +16,8 @@ const records = (r, user = USER) => JSON.parse(r.storage.get(PREFIX + 'history.'
 async function run({ args = {}, name = 'GymBook · 立即预约', now = '2026-12-02T23:40:00Z', storage = new Map(),
   failure, taken = false, expired = false, user = USER, advance, rejectToday = false, failStore, multipleVenues = false, rotate = false,
   rawArgument, transform, httpContext = {}, consoleFailure = false, notificationFailure = false } = {}) {
-  let current = Date.parse(now), slotReads = 0, saved = false, submitted = false, doneCount = 0;
+  let current = Date.parse(now), slotReads = 0, doneCount = 0;
+  const savedBusinesses = new Set(), submittedDocs = new Set();
   const calls = [], logs = [], notifications = [], timers = [];
   class Clock extends Date { constructor(...a) { super(...(a.length ? a : [current])); } static now() { return current; } }
   let resolveDone;
@@ -30,10 +32,13 @@ async function run({ args = {}, name = 'GymBook · 立即预约', now = '2026-12
     if (path.endsWith('tryLoginUserInfo')) json = expired ? { meta: { success: false, message: '登录失效' } } : { meta: { success: true }, data: { userId: user, tokenId: 'refreshed-test-token', userName: '测试同学' } };
     else if (path.endsWith('getInitDataSource')) json = success({ jycdxx: [{ DM: 'venue-1', MC: '测试健身房' }, ...(multipleVenues ? [{ DM: 'venue-2', MC: '第二场地' }] : [])], dwxx: [{ dm: 'dept-1', mc: '测试学院' }], lxfs: '13800000000' });
     else if (path.endsWith('checkOne')) json = success({ zt: '1', id: user });
-    else if (path.endsWith('bpm/rest/processes/tasks/form/json')) json = { meta: { success: true }, data: {
+    else if (path.endsWith('bpm/rest/processes/tasks/form/json')) {
+      const submitted = submittedDocs.has(url.searchParams.get('docUnid'));
+      json = { meta: { success: true }, data: {
       docUnid: url.searchParams.get('docUnid'), isNewDocFlag: submitted ? 'false' : 'true', isFirstNodeFlag: 'true',
       currentNodeId: submitted ? 'T10002' : 'T10001', currentNodeName: submitted ? '班主任审批' : '申请', appId: 'xgxt', applyLimitMsg: '',
       nextNodeConfig: JSON.stringify([{ NODEID: 'T10002', NODENAME: '班主任审批', GatewayType_DefaultChecked: 'true' }]) } };
+    }
     else if (path.endsWith('getProcessFormParams')) json = success({ processInfo: { lcid: PROCESS_ID, lctxxz: '<p>测试学校场馆使用须知。</p>' },
       processApplyInfo: { lcid: PROCESS_ID, stsqzjid: 'business-' + url.searchParams.get('lcsqid'), lcsqid: url.searchParams.get('lcsqid'),
         sqrid: user, sqdxid: user, sqdxsszz: 'dept-1', sqdxdm: 'stu', pcid: null }, jdInfo: { jdid: 'form-node-1' }, rwid: null });
@@ -43,13 +48,16 @@ async function run({ args = {}, name = 'GymBook · 立即预约', now = '2026-12
       { value: 'slot-2', label: '20:16-20:17', disabled: false }]); }
     else if (path.endsWith('checkApplyLimit')) json = success(rejectToday ? { code: 1, msg: '学校不开放当天申请' } : { code: 0 });
     else if (path.endsWith('getNextNodeInfo')) { if (advance) current = Date.parse(advance); json = success([{ value: 'teacher-1', label: '班主任审批' }]); }
-    else if (path.endsWith('saveHdcdsq')) { saved = true; json = success(1); }
+    else if (path.endsWith('saveHdcdsq')) { savedBusinesses.add(body.pkid); json = success(1); }
     else if (path.endsWith('dynamic/save/all')) json = success(0);
-    else if (path.endsWith('saveProcessInfo')) { submitted = true; json = success({ code: 0, msg: '已受理' }); }
-    else if (path.endsWith('getHdcdsqxxByPkid')) json = success(saved ? { pkid: 'test-business' } : null);
+    else if (path.endsWith('saveProcessInfo')) { submittedDocs.add(body.bpmApplyInfo.docUnid); json = success({ code: 0, msg: '已受理' }); }
+    else if (path.endsWith('getHdcdsqxxByPkid')) {
+      const pkid = decodeURIComponent(path.split('/').at(-2));
+      json = success(savedBusinesses.has(pkid) ? { pkid } : null);
+    }
     else throw new Error('Unexpected API: ' + path);
     const reply = { status: 200, headers: rotate ? { 'Set-Cookie': 'sid=rotated-test; Path=/; Expires=Thu, 03 Dec 2037 00:00:00 GMT, BPM_SID=rotated-bpm; Path=/' } : {}, body: JSON.stringify(json) };
-    if (transform) transform(path, reply);
+    if (transform) transform(path, reply, { body, query: Object.fromEntries(url.searchParams), request, calls });
     cb(null, { status: reply.status, headers: reply.headers }, reply.body);
   };
   const ctx = vm.createContext({ Date: Clock, $argument: rawArgument === undefined ? { cookie: 'sid=test-session; BPM_SID=test-bpm', ...args } : rawArgument, $script: { name },
@@ -216,7 +224,7 @@ test('invalid action fails before network requests', async () => {
 test('every request has a response, full payload log, duration and matching sequence number', async () => {
   const r = await run({ name: 'remote-file.js' });
   const text = r.logs.join('\n');
-  assert.match(text, /GymBook v1\.3\.1.*BOOT/);
+  assert.match(text, /GymBook v1\.4\.0.*BOOT/);
   assert.match(text, /RUN_START/); assert.match(text, /RUN_RESULT/);
   for (let i = 1; i <= r.calls.length; i++) {
     assert(text.includes(`#${i} REQUEST `)); assert(text.includes(`#${i} RESPONSE `));
@@ -584,7 +592,7 @@ test('native settings plugin has declared bindings, remote scripts and dynamic c
   assert.equal(entries.length, 3);
   for (const entry of entries) {
     assert.match(entry, /debug=true/);
-    assert.match(entry, /script\("https:\/\/raw.githubusercontent.com\/Diane-Birch\/gymbook\/main\/gymbook.js\?v=1.3.1"/);
+    assert.match(entry, /script\("https:\/\/raw.githubusercontent.com\/Diane-Birch\/gymbook\/main\/gymbook.js\?v=1.4.0"/);
   }
   const cron = entries.find(l => l.startsWith('cron'));
   assert.match(cron, /^cron \$\{cronExpression\}/);
@@ -738,4 +746,157 @@ test('Cookie capture after panel save retains the shared two-day booking offset'
   const captured = await run({ storage: saved.storage, httpContext: bookingPage() });
   const next = await run({ storage: captured.storage, rawArgument: { action: 'query' } });
   assert.match(next.result.content, /2026-12-05/); assert.equal(settings(next).daysAhead, 2);
+});
+
+function datesInvocation(edits = {}) {
+  const values = {};
+  for (const [, key, value] of datesPlugin.matchAll(/^(\w+) = (?:input|select|switch),([^,\n]+),/gm)) values[key] = JSON.parse(value);
+  Object.assign(values, edits);
+  const line = datesPlugin.split('\n').find(l => l.startsWith('generic '));
+  return Object.fromEntries([...line.match(/, \{(.+)\}\) with/)[1].matchAll(/\$\{(\w+)\}/g)].map(([, key]) => [key, values[key]]));
+}
+async function runDates(bookingDates, options = {}, edits = {}) {
+  const storage = options.storage || (await run({ httpContext: bookingPage() })).storage;
+  return run({ name: 'GymBook · 预约所选日期', ...options, storage, rawArgument: datesInvocation({ bookingDates, ...edits }) });
+}
+const bookedDates = r => writes(r).filter(c => c.path.endsWith('saveHdcdsq')).map(c => c.body.cdjysjdDTO[0].kssj.slice(0, 10));
+
+test('date plugin provides one manual booking task with all declared fields and no cron', () => {
+  const lines = datesPlugin.split('\n');
+  assert.equal(lines.filter(l => l.startsWith('generic ')).length, 1);
+  assert.equal(lines.filter(l => l.startsWith('cron ')).length, 0);
+  assert(!datesPlugin.includes('manualAction'));
+  const values = datesInvocation();
+  assert.equal(values.bookingDates, ''); assert(!('daysAhead' in values));
+  assert.equal(values.session, '晚间');
+  for (const value of Object.values(values)) assert.notEqual(value, undefined);
+  assert(lines.some(l => l.startsWith('response ') && l.includes('requires_body=true')));
+});
+
+test('date plugin books one explicit future date and emits one final notification', async () => {
+  const r = await runDates('2026-12-06', {}, { preferredStart: '20:16' });
+  assert.deepEqual(bookedDates(r), ['2026-12-06']);
+  assert.equal(writes(r).length, 3); assert.equal(r.notifications.length, 1);
+  assert.match(r.result.content, /2026-12-06：预约申请已提交 20:16-20:17/);
+  assert.match(r.logs.join('\n'), /BATCH_DATE_RESULT/);
+});
+
+test('multiple explicit dates are deduplicated, sorted and submitted with separate document IDs', async () => {
+  const r = await runDates('2026-12-08，2026-12-06;2026-12-04\n2026-12-06、2026-12-08');
+  assert.deepEqual(bookedDates(r), ['2026-12-04', '2026-12-06', '2026-12-08']);
+  assert.equal(writes(r).length, 9); assert.equal(records(r).length, 3);
+  assert.equal(new Set(records(r).map(r => r.id)).size, 3);
+  assert.equal(new Set(records(r).map(r => r.pkid)).size, 3);
+  assert(records(r).every(r => r.state === 'submitted'));
+  assert.equal(r.notifications.length, 1); assert.match(r.result.content, /本次已提交 3 天/);
+});
+
+test('all dates validate before networking and empty input never falls back to today', async () => {
+  const tooMany = Array.from({ length: 31 }, (_, n) => new Date(Date.UTC(2026, 11, 3 + n)).toISOString().slice(0, 10)).join(',');
+  for (const value of ['', ' , ; ', null, undefined, 2, false, ['2026-12-06'], '2026-12-02',
+    '2026-12-06,2026-02-30', '2026-12-06,2027-04-01', '12-06', '2026-12-06~2026-12-08', tooMany]) {
+    const r = await runDates(value);
+    assert.equal(r.calls.length, 0, String(value)); assert.equal(writes(r).length, 0);
+    assert.match(r.logs.join('\n'), /RUN_ERROR/);
+  }
+});
+
+test('date entry without arguments and ambiguous date modes fail before any school calls', async () => {
+  for (const rawArgument of [null, {}, { action: 'bookDates' }, { action: 'bookDates', bookingDates: '2026-12-06', daysAhead: 1 },
+    { bookingDates: '2026-12-06', bookingDate: '2026-12-03' }, { bookingDates: '2026-12-06', action: 'query' },
+    { bookingDates: '2026-12-06', manualAction: '立即预约' }]) {
+    const r = await run({ rawArgument, name: 'GymBook · 预约所选日期' });
+    assert.equal(r.calls.length, 0); assert.match(r.logs.join('\n'), /RUN_ERROR/);
+  }
+});
+
+test('date plugin shares credentials but never inherits or changes daily plugin options', async () => {
+  const initial = await run({ args: { action: 'setup', daysAhead: 7, bookingDate: '2026-12-09', preferredStart: '20:14', notify: false } });
+  const before = initial.storage.get(PREFIX + 'remoteSettings');
+  const r = await runDates('2026-12-06', { storage: initial.storage }, { preferredStart: '20:16' });
+  assert.deepEqual(bookedDates(r), ['2026-12-06']);
+  assert.equal(writes(r)[0].body.cdjysjdDTO[0].kssj, '2026-12-06 20:16');
+  assert.equal(r.storage.get(PREFIX + 'remoteSettings'), before);
+  assert.equal(r.notifications.length, 1);
+});
+
+test('retrying a batch skips previous submissions and books only a newly added date', async () => {
+  const first = await runDates('2026-12-04,2026-12-06');
+  const next = await runDates('2026-12-04,2026-12-06,2026-12-08', { storage: first.storage });
+  assert.deepEqual(bookedDates(next), ['2026-12-08']);
+  assert.match(next.result.content, /跳过已提交 2 天/); assert.equal(records(next).length, 3);
+});
+
+test('daily and date plugins share duplicate protection in both directions', async () => {
+  const captured = await run({ httpContext: bookingPage() });
+  const old = await run({ storage: captured.storage, rawArgument: { action: 'book', daysAhead: 3 } });
+  const batch = await runDates('2026-12-06,2026-12-08', { storage: old.storage });
+  assert.deepEqual(bookedDates(batch), ['2026-12-08']);
+  const daily = await run({ storage: batch.storage, args: { bookingDate: '2026-12-08' } });
+  assert.equal(writes(daily).length, 0); assert.match(daily.result.title, /跳过重复/);
+});
+
+test('no availability on one date does not prevent booking another selected date', async () => {
+  const r = await runDates('2026-12-04,2026-12-06,2026-12-08', { transform: (path, reply, { body }) => {
+    if (path.endsWith('getCdkfsjdBySysj') && body.sysj.startsWith('2026-12-06')) reply.body = JSON.stringify({ code: 200, data: [] });
+  } });
+  assert.deepEqual(bookedDates(r), ['2026-12-04', '2026-12-08']);
+  assert.match(r.result.content, /2026-12-06：暂无可预约名额/);
+});
+
+test('school date restriction before writes is reported and the next selected date is tried', async () => {
+  const r = await runDates('2026-12-06,2026-12-08', { transform: (path, reply, { body, calls }) => {
+    if (!path.endsWith('checkApplyLimit')) return;
+    const slot = calls.findLast(c => c.path.endsWith('getCdkfsjdBySysj') && c.body.pkid === body.processApplyInfo.stsqzjid);
+    if (slot.body.sysj.startsWith('2026-12-06')) reply.body = JSON.stringify({ code: 200, data: { code: 1, msg: '该日期未开放预约' } });
+  } });
+  assert.deepEqual(bookedDates(r), ['2026-12-08']); assert.match(r.result.content, /该日期未开放预约/);
+});
+
+test('failed submission at any write stage stops remaining dates and retains earlier success', async () => {
+  for (const stage of ['saveHdcdsq', 'dynamic/save/all', 'saveProcessInfo']) {
+    const r = await runDates('2026-12-04,2026-12-06,2026-12-08', { transform: (path, reply, { calls }) => {
+      if (path.endsWith(stage) && calls.filter(c => c.path.endsWith('saveHdcdsq')).length === 2) {
+        reply.status = 500; reply.body = JSON.stringify({ code: 500, message: '测试提交失败' });
+      }
+    } });
+    assert.deepEqual(bookedDates(r), ['2026-12-04', '2026-12-06']);
+    assert.equal(records(r)[0].state, 'submitted'); assert.equal(records(r)[1].state, 'uncertain');
+    assert.match(r.result.content, /2026-12-08：未执行/); assert.match(r.result.content, /本次已提交 1 天/);
+    const retry = await runDates('2026-12-04,2026-12-06,2026-12-08', { storage: r.storage });
+    assert.equal(writes(retry).length, 0); assert.match(retry.result.content, /上次结果待核对/);
+  }
+});
+
+test('login expiration mid-batch stops remaining dates and preserves partial results', async () => {
+  const r = await runDates('2026-12-04,2026-12-06,2026-12-08', { transform: (path, reply, { calls }) => {
+    if (path.endsWith('tryLoginUserInfo') && calls.some(c => c.path.endsWith('saveProcessInfo'))) {
+      reply.status = 401; reply.body = JSON.stringify({ code: 401 });
+    }
+  } });
+  assert.deepEqual(bookedDates(r), ['2026-12-04']); assert.match(r.result.content, /登录已失效/);
+  assert.match(r.result.content, /2026-12-08：未执行/); assert.match(r.result.content, /2026-12-04：预约申请已提交/);
+});
+
+test('unverified submission and initial auth failure never proceed with later dates', async () => {
+  const unverified = await runDates('2026-12-06,2026-12-08', { transform: (path, reply) => {
+    if (path.endsWith('getHdcdsqxxByPkid')) reply.body = JSON.stringify({ code: 200, data: null });
+  } });
+  assert.deepEqual(bookedDates(unverified), ['2026-12-06']);
+  assert.match(unverified.result.content, /状态待核对/); assert.match(unverified.result.content, /2026-12-08：未执行/);
+  const expired = await runDates('2026-12-06,2026-12-08', { expired: true });
+  assert.equal(writes(expired).length, 0); assert.match(expired.result.content, /2026-12-06：未执行/);
+});
+
+test('batch time budget preserves completed dates and marks the remainder unattempted', async () => {
+  const r = await runDates('2026-12-06,2026-12-08', { advance: '2026-12-02T23:46:00Z' });
+  assert.deepEqual(bookedDates(r), ['2026-12-06']);
+  assert.match(r.result.content, /即将超时/); assert.match(r.result.content, /2026-12-08：未执行/);
+});
+
+test('batch rejects stale same-day entry times and does not switch to another start', async () => {
+  const r = await runDates('2026-12-03,2026-12-06', { now: '2026-12-03T12:15:00Z' }, { preferredStart: '20:14' });
+  assert.deepEqual(bookedDates(r), ['2026-12-06']);
+  assert.match(r.result.content, /2026-12-03：暂无可预约名额/);
+  assert.equal(writes(r)[0].body.cdjysjdDTO[0].kssj, '2026-12-06 20:14');
 });

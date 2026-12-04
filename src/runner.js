@@ -44,10 +44,12 @@ async function main(input) {
   phase('解析脚本参数');
   runtimeConfig = configuration(input);
   const cfg = runtimeConfig;
+  if (cfg.dates) beginDateBatch(cfg.dates);
   if (trace) trace.entry = cfg.action;
   logEvent('INFO', 'CONFIG', { action: cfg.action, bookingDate: cfg.date, todayInChina: chinaDate(),
     daysAhead: cfg.daysAhead, fixedBookingDate: cfg.bookingDate || '(未指定)',
-    dateRule: cfg.bookingDate ? '固定日期优先' : '北京时间今天 + ' + cfg.daysAhead + ' 天', settingSources: cfg.settingSources,
+    dateRule: cfg.dates ? '按所填日期逐日预约' : cfg.bookingDate ? '固定日期优先' : '北京时间今天 + ' + cfg.daysAhead + ' 天',
+    ...(cfg.dates ? { bookingDates: cfg.dates } : {}), settingSources: cfg.settingSources,
     session: cfg.group?.name, preferredStart: cfg.preferredStart || '(自动选择)', venueId: cfg.venueId || '(自动选择)',
     cookieProvided: !!cfg.cookie.trim(), notify: cfg.notify, logDetail: cfg.logDetail });
   if (cfg.action === 'settings') return showConfiguration(cfg);
@@ -72,10 +74,17 @@ async function main(input) {
   await client.init();
   const venue = cfg.venueId ? account.venues.find(v => v.id === cfg.venueId) : account.venues.length === 1 ? account.venues[0] : null;
   if (!venue) return finish('请选择场地', '在脚本参数填写 venueId，可选场地：\n' + account.venues.map(v => `${v.name}：${v.id}`).join('\n'));
+  if (cfg.dates) return runDateBatch(cfg, account, store, service, venue);
+  const outcome = await bookOneDate(cfg, account, store, service, venue);
+  finish(outcome.title, outcome.message);
+}
+async function bookOneDate(cfg, account, store, service, venue) {
   const previous = matchingRecord(store.data.history, cfg, venue.id);
   if (cfg.action === 'book' && previous) {
     logEvent('WARN', 'DUPLICATE_SKIP', { recordId: previous.id, date: previous.date, group: previous.group, state: previous.state, stage: previous.stage });
-    return finish(previous.state === 'submitted' ? '已提交，跳过重复预约' : '上次结果待核对', `${cfg.date} ${cfg.group.name} ${venue.name}\n申请编号：${previous.id}\n${previous.state === 'submitted' ? '本设备已有该账号同场次的提交记录。最终审批以学校为准。' : '上次提交可能已到达学校，已停止自动重试。请在学校原平台核对。'}`);
+    return { status: previous.state === 'submitted' ? 'skipped' : 'uncertain', recordId: previous.id,
+      title: previous.state === 'submitted' ? '已提交，跳过重复预约' : '上次结果待核对',
+      message: `${cfg.date} ${cfg.group.name} ${venue.name}\n申请编号：${previous.id}\n${previous.state === 'submitted' ? '本设备已有该账号同场次的提交记录。最终审批以学校为准。' : '上次提交可能已到达学校，已停止自动重试。请在学校原平台核对。'}` };
   }
   const available = await service.availability(cfg.date, venue.id);
   const choices = available.slots.filter(s => s.group === cfg.group.id && s.available && slotIsFuture(cfg.date, s.start) && (!cfg.preferredStart || s.start === cfg.preferredStart))
@@ -85,24 +94,30 @@ async function main(input) {
     selected: selected ? { id: selected.id, start: selected.start, end: selected.end, group: selected.group } : null });
   const summary = `${account.name || '当前账号'} · ${available.venue.name}\n${cfg.date} ${cfg.group.name}（${cfg.group.start}-${cfg.group.end}）`;
   if (cfg.action === 'query') {
-    return finish('查询完成（未提交预约）', summary + '\n' + (selected ? `将选择 ${selected.start}-${selected.end}；符合条件的可用点 ${choices.length} 个。` : '所选场次或指定预约点暂无未开始的可用名额。') +
-      (previous ? '\n本场次已有本地记录，预约时将自动跳过。' : '') + '\n学校须知：\n' + (available.notice || '请在学校原平台阅读场馆使用须知。') + '\n确认设置后运行 action=book 或等待定时任务。');
+    return { status: 'query', title: '查询完成（未提交预约）', message: summary + '\n' + (selected ? `将选择 ${selected.start}-${selected.end}；符合条件的可用点 ${choices.length} 个。` : '所选场次或指定预约点暂无未开始的可用名额。') +
+      (previous ? '\n本场次已有本地记录，预约时将自动跳过。' : '') + '\n学校须知：\n' + (available.notice || '请在学校原平台阅读场馆使用须知。') + '\n确认设置后运行 action=book 或等待定时任务。' };
   }
-  if (!selected) return finish('暂无可预约名额', summary + (cfg.preferredStart ? `\n指定预约点：${cfg.preferredStart}` : '') + '\n预约点可能已开始或无名额；本次未提交，不会改约其他场次。');
+  if (!selected) return { status: 'unavailable', title: '暂无可预约名额',
+    message: summary + (cfg.preferredStart ? `\n指定预约点：${cfg.preferredStart}` : '') + '\n预约点可能已开始或无名额；本次未提交，不会改约其他场次。' };
   phase('提交前复查');
   const result = await service.submit({ contextId: available.contextId, slotId: selected.id, phone: cfg.phone, noticeAccepted: true });
   logEvent('INFO', 'BOOKING_RESULT', { id: result.record.id, state: result.record.state, stage: result.record.stage,
     needsReview: result.needsReview, verification: result.record.verification });
-  if (result.needsReview) return finish('提交结果待核对', summary + '\n' + result.record.message + '\n申请编号：' + result.record.id + '\n后续定时执行不会自动重复提交该场次。');
+  if (result.needsReview) return { status: 'uncertain', title: '提交结果待核对', recordId: result.record.id,
+    message: summary + '\n' + result.record.message + '\n申请编号：' + result.record.id + '\n后续定时执行不会自动重复提交该场次。' };
   const verification = result.record.verification;
   const verified = verification?.saved && (verification.progressed || verification.archived);
-  finish(verified ? '预约申请已提交' : '接口已受理，状态待核对', summary + `\n预约点：${selected.start}-${selected.end}\n申请编号：${result.record.id}\n` +
-    result.record.message + '\n' + (result.record.verification?.message || '') + '\n最终审批以学校原平台为准。');
+  return { status: verified ? 'submitted' : 'unverified', recordId: result.record.id, slot: `${selected.start}-${selected.end}`,
+    title: verified ? '预约申请已提交' : '接口已受理，状态待核对', message: summary + `\n预约点：${selected.start}-${selected.end}\n申请编号：${result.record.id}\n` +
+    result.record.message + '\n' + (result.record.verification?.message || '') + '\n最终审批以学校原平台为准。' };
 }
 if ((typeof $request !== 'undefined' && $request) || (typeof $response !== 'undefined' && $response)) {
   captureCookie();
 } else try {
   const input = readArguments();
+  if (typeof $script !== 'undefined' && $script.name === 'GymBook · 预约所选日期') {
+    must(input.action === 'bookDates', '没有收到日期插件参数，请从“按日期预约”插件的任务入口运行；本次未提交预约。');
+  }
   if (input.action === 'logs') {
     showTraceHistory();
   } else {

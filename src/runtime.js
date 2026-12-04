@@ -148,7 +148,7 @@ function finish(title, message) {
   if (done) return;
   done = true;
   releaseLock();
-  const content = sanitize(message);
+  const content = sanitize(message + (dateBatch ? '\n\n' + dateBatchSummary() : ''));
   if (trace) {
     trace.state = 'finished'; trace.title = title; trace.finishedAt = new Date().toISOString();
   }

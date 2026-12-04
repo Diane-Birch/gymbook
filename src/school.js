@@ -69,7 +69,7 @@ class SchoolClient {
     const docUnid = randomUUID().toUpperCase();
     const form = await this.processForm(docUnid);
     must(form && form.isNewDocFlag === 'true' && form.currentNodeId, '学校的申请流程结构发生变化，请在原平台核对。', 502);
-    must(!form.applyLimitMsg, plainText(form.applyLimitMsg) || '当前申请受限。', 409);
+    must(!form.applyLimitMsg, plainText(form.applyLimitMsg) || '当前申请受限。', 409, 'SCHOOL_LIMIT');
     const params = (await this.call(ROOT + 'api/sm-bpm-expansion/processdefine/getProcessFormParams',
       { query: { lcid: this.account.processId, lcsqid: docUnid, bpmjdid: form.currentNodeId, isNewDocFlag: 'true', personId: '' } })).data;
     const apply = params?.processApplyInfo;
@@ -94,7 +94,7 @@ class SchoolClient {
   async checkLimit(ctx) {
     const res = await this.call(ROOT + 'api/sm-bpm-expansion/processdefine/checkApplyLimit',
       { method: 'POST', body: { processApplyInfo: ctx.params.processApplyInfo, spzt: '1' } });
-    must(res.data?.code === 0, plainText(res.data?.msg) || '学校限制了本次申请。', 409);
+    must(res.data?.code === 0, plainText(res.data?.msg) || '学校限制了本次申请。', 409, 'SCHOOL_LIMIT');
   }
   async nextApproval(ctx) {
     let nodes;

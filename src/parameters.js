@@ -12,7 +12,14 @@ function readArguments() {
     catch { throw new Error('参数格式错误。请填写 JSON，例如 {"action":"query","cookie":"sid=你的值; BPM_SID=你的值"}。'); }
   }
   must(a && typeof a === 'object' && !Array.isArray(a), '脚本参数必须是 JSON 对象。');
-  must(Object.keys(a).every(key => key === 'action' || key === 'manualAction' || SETTING_KEYS.includes(key)), '存在不支持的参数字段，请按 README 检查字段拼写。');
+  must(Object.keys(a).every(key => key === 'action' || key === 'manualAction' || key === 'bookingDates' || SETTING_KEYS.includes(key)), '存在不支持的参数字段，请按 README 检查字段拼写。');
+  if (Object.prototype.hasOwnProperty.call(a, 'bookingDates') || a.action === 'bookDates') {
+    must(!Object.prototype.hasOwnProperty.call(a, 'manualAction') && (a.action === undefined || a.action === 'bookDates'),
+      '多日期预约不能同时设置其他手动操作。');
+    must(!Object.prototype.hasOwnProperty.call(a, 'bookingDate') && !Object.prototype.hasOwnProperty.call(a, 'daysAhead'),
+      '多日期预约请只填写 bookingDates，不要同时填写 bookingDate 或 daysAhead。');
+    a = { ...a, action: 'bookDates' };
+  }
   if (Object.prototype.hasOwnProperty.call(a, 'manualAction')) {
     must(!Object.prototype.hasOwnProperty.call(a, 'action'), '手动操作和 action 不能同时设置。');
     must(typeof a.manualAction === 'string' && Object.prototype.hasOwnProperty.call(PANEL_ACTIONS, a.manualAction), '请选择有效的手动操作。');
@@ -28,17 +35,19 @@ function readArguments() {
 }
 function configuration(input) {
   const action = input.action === undefined ? 'book' : input.action;
-  must(['query', 'book', 'history', 'setup', 'logs', 'settings'].includes(action), 'action 应为 book、query、history、logs、settings 或 setup。');
+  must(['query', 'book', 'bookDates', 'history', 'setup', 'logs', 'settings'].includes(action), 'action 应为 book、bookDates、query、history、logs、settings 或 setup。');
+  const dates = action === 'bookDates' ? parseBookingDates(input.bookingDates) : null;
   const stored = readJSON(SETTINGS_KEY, {});
   must(stored && typeof stored === 'object' && !Array.isArray(stored), '本地配置格式异常，请检查 Loon 持久化存储。');
   const a = {};
   const settingSources = {};
   for (const key of SETTING_KEYS) {
-    if (Object.prototype.hasOwnProperty.call(stored, key)) a[key] = stored[key];
+    // Date-plugin options are independent; only credentials are shared with the daily plugin.
+    if ((!dates || key === 'cookie') && Object.prototype.hasOwnProperty.call(stored, key)) a[key] = stored[key];
     if (Object.prototype.hasOwnProperty.call(input, key)) a[key] = input[key];
     if (['daysAhead', 'bookingDate', 'session', 'preferredStart'].includes(key)) {
       settingSources[key] = Object.prototype.hasOwnProperty.call(input, key) ? (nativePanelInvocation ? '当前插件参数' : '当前任务参数') :
-        Object.prototype.hasOwnProperty.call(stored, key) ? (stored.settingsSource === 'panel' ? '本机已保存的插件设置' : '本机已保存设置') : '脚本默认值';
+        !dates && Object.prototype.hasOwnProperty.call(stored, key) ? (stored.settingsSource === 'panel' ? '本机已保存的插件设置' : '本机已保存设置') : '脚本默认值';
     }
   }
   const daysAhead = Number(a.daysAhead == null || a.daysAhead === '' ? 0 : a.daysAhead);
@@ -51,13 +60,13 @@ function configuration(input) {
     must(!preferredStart || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(preferredStart), '指定预约点格式应为 HH:mm，例如 20:20。');
     must(!preferredStart || slotGroup(preferredStart) === group.id, '指定预约点必须属于所选场次。');
   }
-  const date = bookingDate || new Date(Date.parse(chinaDate()) + daysAhead * 86400000).toISOString().slice(0, 10);
+  const date = dates ? dates[0] : bookingDate || new Date(Date.parse(chinaDate()) + daysAhead * 86400000).toISOString().slice(0, 10);
   if (action !== 'history') validDate(date);
   must(a.notify == null || [true, false, 'true', 'false'].includes(a.notify), 'notify 必须是 true 或 false。');
   must(a.logDetail == null || ['完整', '摘要'].includes(a.logDetail), 'logDetail 应为 完整 或 摘要。');
   const cfg = { cookie: String(a.cookie || ''), action, date, group, daysAhead, bookingDate, preferredStart,
     venueId: String(a.venueId || '').trim(), phone: String(a.phone || '').trim(), notify: a.notify !== false && a.notify !== 'false',
-    logDetail: a.logDetail === '摘要' ? '摘要' : '完整', settingSources };
+    logDetail: a.logDetail === '摘要' ? '摘要' : '完整', settingSources, dates };
   if (action !== 'settings') must(cfg.cookie.trim(), '凭证不能为空。请开启自动获取规则后登录并打开学校预约页面；也可在脚本参数填写 cookie 或运行 action=setup 保存。');
   return cfg;
 }

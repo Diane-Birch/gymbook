@@ -1,15 +1,15 @@
-/* GymBook Loon 1.3.1 — single-file remote script.
+/* GymBook Loon 1.4.0 — single-file remote script.
  * https://github.com/Diane-Birch/gymbook
  * Loon argument: {"cookie":"sid=YOUR_SID; BPM_SID=YOUR_BPM_SID","action":"book"}
  * Default: book today (Asia/Shanghai), night session. Enable debug logging.
- * Actions: setup (save locally), settings (preview), query, book, history, logs.
- * Optional native settings UI: GymBook-Settings.plugin (uses this same JS).
+ * Actions: setup (save locally), settings (preview), query, book, bookDates, history, logs.
+ * Native plugins: GymBook-Settings.plugin and GymBook-Dates.plugin (same JS).
  * HTTP response entry: capture Cookie after the booking page loads successfully.
  * Credentials belong in Loon arguments, never in this public source file.
  */
 (function () {
 "use strict";
-const VERSION = "1.3.1";
+const VERSION = "1.4.0";
 const ENTRY_ACTION = "remote";
 const SCHOOL = 'https://xg.swfu.edu.cn';
 const ROOT = '/ydxg/';
@@ -237,7 +237,7 @@ function finish(title, message) {
   if (done) return;
   done = true;
   releaseLock();
-  const content = sanitize(message);
+  const content = sanitize(message + (dateBatch ? '\n\n' + dateBatchSummary() : ''));
   if (trace) {
     trace.state = 'finished'; trace.title = title; trace.finishedAt = new Date().toISOString();
   }
@@ -459,7 +459,7 @@ class SchoolClient {
     const docUnid = randomUUID().toUpperCase();
     const form = await this.processForm(docUnid);
     must(form && form.isNewDocFlag === 'true' && form.currentNodeId, '学校的申请流程结构发生变化，请在原平台核对。', 502);
-    must(!form.applyLimitMsg, plainText(form.applyLimitMsg) || '当前申请受限。', 409);
+    must(!form.applyLimitMsg, plainText(form.applyLimitMsg) || '当前申请受限。', 409, 'SCHOOL_LIMIT');
     const params = (await this.call(ROOT + 'api/sm-bpm-expansion/processdefine/getProcessFormParams',
       { query: { lcid: this.account.processId, lcsqid: docUnid, bpmjdid: form.currentNodeId, isNewDocFlag: 'true', personId: '' } })).data;
     const apply = params?.processApplyInfo;
@@ -484,7 +484,7 @@ class SchoolClient {
   async checkLimit(ctx) {
     const res = await this.call(ROOT + 'api/sm-bpm-expansion/processdefine/checkApplyLimit',
       { method: 'POST', body: { processApplyInfo: ctx.params.processApplyInfo, spzt: '1' } });
-    must(res.data?.code === 0, plainText(res.data?.msg) || '学校限制了本次申请。', 409);
+    must(res.data?.code === 0, plainText(res.data?.msg) || '学校限制了本次申请。', 409, 'SCHOOL_LIMIT');
   }
   async nextApproval(ctx) {
     let nodes;
@@ -604,7 +604,14 @@ function readArguments() {
     catch { throw new Error('参数格式错误。请填写 JSON，例如 {"action":"query","cookie":"sid=你的值; BPM_SID=你的值"}。'); }
   }
   must(a && typeof a === 'object' && !Array.isArray(a), '脚本参数必须是 JSON 对象。');
-  must(Object.keys(a).every(key => key === 'action' || key === 'manualAction' || SETTING_KEYS.includes(key)), '存在不支持的参数字段，请按 README 检查字段拼写。');
+  must(Object.keys(a).every(key => key === 'action' || key === 'manualAction' || key === 'bookingDates' || SETTING_KEYS.includes(key)), '存在不支持的参数字段，请按 README 检查字段拼写。');
+  if (Object.prototype.hasOwnProperty.call(a, 'bookingDates') || a.action === 'bookDates') {
+    must(!Object.prototype.hasOwnProperty.call(a, 'manualAction') && (a.action === undefined || a.action === 'bookDates'),
+      '多日期预约不能同时设置其他手动操作。');
+    must(!Object.prototype.hasOwnProperty.call(a, 'bookingDate') && !Object.prototype.hasOwnProperty.call(a, 'daysAhead'),
+      '多日期预约请只填写 bookingDates，不要同时填写 bookingDate 或 daysAhead。');
+    a = { ...a, action: 'bookDates' };
+  }
   if (Object.prototype.hasOwnProperty.call(a, 'manualAction')) {
     must(!Object.prototype.hasOwnProperty.call(a, 'action'), '手动操作和 action 不能同时设置。');
     must(typeof a.manualAction === 'string' && Object.prototype.hasOwnProperty.call(PANEL_ACTIONS, a.manualAction), '请选择有效的手动操作。');
@@ -620,17 +627,19 @@ function readArguments() {
 }
 function configuration(input) {
   const action = input.action === undefined ? 'book' : input.action;
-  must(['query', 'book', 'history', 'setup', 'logs', 'settings'].includes(action), 'action 应为 book、query、history、logs、settings 或 setup。');
+  must(['query', 'book', 'bookDates', 'history', 'setup', 'logs', 'settings'].includes(action), 'action 应为 book、bookDates、query、history、logs、settings 或 setup。');
+  const dates = action === 'bookDates' ? parseBookingDates(input.bookingDates) : null;
   const stored = readJSON(SETTINGS_KEY, {});
   must(stored && typeof stored === 'object' && !Array.isArray(stored), '本地配置格式异常，请检查 Loon 持久化存储。');
   const a = {};
   const settingSources = {};
   for (const key of SETTING_KEYS) {
-    if (Object.prototype.hasOwnProperty.call(stored, key)) a[key] = stored[key];
+    // Date-plugin options are independent; only credentials are shared with the daily plugin.
+    if ((!dates || key === 'cookie') && Object.prototype.hasOwnProperty.call(stored, key)) a[key] = stored[key];
     if (Object.prototype.hasOwnProperty.call(input, key)) a[key] = input[key];
     if (['daysAhead', 'bookingDate', 'session', 'preferredStart'].includes(key)) {
       settingSources[key] = Object.prototype.hasOwnProperty.call(input, key) ? (nativePanelInvocation ? '当前插件参数' : '当前任务参数') :
-        Object.prototype.hasOwnProperty.call(stored, key) ? (stored.settingsSource === 'panel' ? '本机已保存的插件设置' : '本机已保存设置') : '脚本默认值';
+        !dates && Object.prototype.hasOwnProperty.call(stored, key) ? (stored.settingsSource === 'panel' ? '本机已保存的插件设置' : '本机已保存设置') : '脚本默认值';
     }
   }
   const daysAhead = Number(a.daysAhead == null || a.daysAhead === '' ? 0 : a.daysAhead);
@@ -643,13 +652,13 @@ function configuration(input) {
     must(!preferredStart || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(preferredStart), '指定预约点格式应为 HH:mm，例如 20:20。');
     must(!preferredStart || slotGroup(preferredStart) === group.id, '指定预约点必须属于所选场次。');
   }
-  const date = bookingDate || new Date(Date.parse(chinaDate()) + daysAhead * 86400000).toISOString().slice(0, 10);
+  const date = dates ? dates[0] : bookingDate || new Date(Date.parse(chinaDate()) + daysAhead * 86400000).toISOString().slice(0, 10);
   if (action !== 'history') validDate(date);
   must(a.notify == null || [true, false, 'true', 'false'].includes(a.notify), 'notify 必须是 true 或 false。');
   must(a.logDetail == null || ['完整', '摘要'].includes(a.logDetail), 'logDetail 应为 完整 或 摘要。');
   const cfg = { cookie: String(a.cookie || ''), action, date, group, daysAhead, bookingDate, preferredStart,
     venueId: String(a.venueId || '').trim(), phone: String(a.phone || '').trim(), notify: a.notify !== false && a.notify !== 'false',
-    logDetail: a.logDetail === '摘要' ? '摘要' : '完整', settingSources };
+    logDetail: a.logDetail === '摘要' ? '摘要' : '完整', settingSources, dates };
   if (action !== 'settings') must(cfg.cookie.trim(), '凭证不能为空。请开启自动获取规则后登录并打开学校预约页面；也可在脚本参数填写 cookie 或运行 action=setup 保存。');
   return cfg;
 }
@@ -748,6 +757,72 @@ function captureCookie() {
   }
 }
 
+// Explicit dates are never written into the daily plugin's rolling defaults.
+let dateBatch = null;
+function parseBookingDates(value) {
+  must(typeof value === 'string' && value.trim(), '请填写预约日期，例如 2026-12-06,2026-12-08；留空不会预约当天。');
+  must(value.length <= 2048, '日期列表过长，请分次预约。');
+  const dates = [...new Set(value.trim().split(/[\s,，;；、]+/).filter(Boolean))].sort();
+  must(dates.length > 0 && dates.length <= 30, '每次请填写 1 至 30 个不同日期。');
+  for (const date of dates) {
+    try { validDate(date); }
+    catch (error) { throw new AppError(`日期 ${date}：${error.message} 本次未提交任何预约。`); }
+  }
+  return dates;
+}
+function beginDateBatch(dates) {
+  dateBatch = { dates, results: [], currentDate: null, stopReason: '' };
+  if (trace) trace.batch = dateBatch;
+  logEvent('INFO', 'BATCH_START', { dates, total: dates.length });
+}
+function dateBatchSummary() {
+  if (!dateBatch) return '';
+  const { dates, results, currentDate } = dateBatch;
+  const submitted = results.filter(r => r.status === 'submitted').length;
+  const skipped = results.filter(r => r.status === 'skipped').length;
+  return `共 ${dates.length} 天；本次已提交 ${submitted} 天；跳过已提交 ${skipped} 天。\n` + dates.map(date => {
+    const result = results.find(r => r.date === date);
+    if (!result) return `${date}：${date === currentDate ? '执行未完成，请核对日志和学校记录' : '未执行'}`;
+    return `${date}：${result.title}${result.slot ? ' ' + result.slot : ''}${result.recordId ? '\n申请编号：' + result.recordId : ''}${result.reason ? '\n原因：' + result.reason : ''}`;
+  }).join('\n') + '\n已提交不代表审批通过，最终结果以学校原平台为准。';
+}
+async function runDateBatch(cfg, account, store, service, venue) {
+  for (const date of cfg.dates) {
+    if (done) return;
+    // Leave time for final journaling and the Loon execution timeout.
+    if (Date.now() - Date.parse(trace.startedAt) >= 340000) {
+      dateBatch.stopReason = '本次运行即将超时，剩余日期未执行；可稍后再次运行，已提交的日期会跳过。';
+      break;
+    }
+    dateBatch.currentDate = date;
+    phase('预约所选日期', { date, index: dateBatch.results.length + 1, total: cfg.dates.length });
+    const writesBefore = trace.writeRequests;
+    let outcome;
+    try {
+      outcome = await bookOneDate({ ...cfg, dates: null, date, bookingDate: date, action: 'book' }, account, store, service, venue);
+    } catch (error) {
+      if (done) return;
+      // Only a definite preflight rejection permits moving to another selected date.
+      const canContinue = trace.writeRequests === writesBefore && error?.status === 409 &&
+        ['SCHOOL_LIMIT', 'SLOT_TAKEN', 'SLOT_PAST'].includes(error.code);
+      outcome = { status: 'failed', title: '未完成预约', reason: sanitize(error.message || '未知错误'), stop: !canContinue };
+      logEvent('ERROR', 'BATCH_DATE_ERROR', { date, code: error.code, message: error.message, stop: outcome.stop });
+    }
+    if (done) return;
+    dateBatch.results.push({ date, status: outcome.status, title: outcome.title, recordId: outcome.recordId,
+      slot: outcome.slot, reason: outcome.reason ? redactText(outcome.reason) : undefined });
+    dateBatch.currentDate = null;
+    logEvent('RESULT', 'BATCH_DATE_RESULT', { date, ...outcome });
+    if (outcome.stop || ['uncertain', 'unverified'].includes(outcome.status)) {
+      dateBatch.stopReason = '遇到连接、登录或待核对的结果，已停止后续日期；请查看本次日志及学校记录。';
+      break;
+    }
+  }
+  const completed = dateBatch.results.length === cfg.dates.length && !dateBatch.stopReason;
+  finish(completed ? '所选日期处理完成' : '所选日期预约已停止',
+    `${venue.name} · ${cfg.group.name}\n${dateBatch.stopReason || '已逐日处理所选日期，结果如下。'}`);
+}
+
 function sessionState(cookie) {
   const captureRevision = readJSON(SETTINGS_KEY, {}).captureRevision;
   rememberSecret(cookie);
@@ -794,10 +869,12 @@ async function main(input) {
   phase('解析脚本参数');
   runtimeConfig = configuration(input);
   const cfg = runtimeConfig;
+  if (cfg.dates) beginDateBatch(cfg.dates);
   if (trace) trace.entry = cfg.action;
   logEvent('INFO', 'CONFIG', { action: cfg.action, bookingDate: cfg.date, todayInChina: chinaDate(),
     daysAhead: cfg.daysAhead, fixedBookingDate: cfg.bookingDate || '(未指定)',
-    dateRule: cfg.bookingDate ? '固定日期优先' : '北京时间今天 + ' + cfg.daysAhead + ' 天', settingSources: cfg.settingSources,
+    dateRule: cfg.dates ? '按所填日期逐日预约' : cfg.bookingDate ? '固定日期优先' : '北京时间今天 + ' + cfg.daysAhead + ' 天',
+    ...(cfg.dates ? { bookingDates: cfg.dates } : {}), settingSources: cfg.settingSources,
     session: cfg.group?.name, preferredStart: cfg.preferredStart || '(自动选择)', venueId: cfg.venueId || '(自动选择)',
     cookieProvided: !!cfg.cookie.trim(), notify: cfg.notify, logDetail: cfg.logDetail });
   if (cfg.action === 'settings') return showConfiguration(cfg);
@@ -822,10 +899,17 @@ async function main(input) {
   await client.init();
   const venue = cfg.venueId ? account.venues.find(v => v.id === cfg.venueId) : account.venues.length === 1 ? account.venues[0] : null;
   if (!venue) return finish('请选择场地', '在脚本参数填写 venueId，可选场地：\n' + account.venues.map(v => `${v.name}：${v.id}`).join('\n'));
+  if (cfg.dates) return runDateBatch(cfg, account, store, service, venue);
+  const outcome = await bookOneDate(cfg, account, store, service, venue);
+  finish(outcome.title, outcome.message);
+}
+async function bookOneDate(cfg, account, store, service, venue) {
   const previous = matchingRecord(store.data.history, cfg, venue.id);
   if (cfg.action === 'book' && previous) {
     logEvent('WARN', 'DUPLICATE_SKIP', { recordId: previous.id, date: previous.date, group: previous.group, state: previous.state, stage: previous.stage });
-    return finish(previous.state === 'submitted' ? '已提交，跳过重复预约' : '上次结果待核对', `${cfg.date} ${cfg.group.name} ${venue.name}\n申请编号：${previous.id}\n${previous.state === 'submitted' ? '本设备已有该账号同场次的提交记录。最终审批以学校为准。' : '上次提交可能已到达学校，已停止自动重试。请在学校原平台核对。'}`);
+    return { status: previous.state === 'submitted' ? 'skipped' : 'uncertain', recordId: previous.id,
+      title: previous.state === 'submitted' ? '已提交，跳过重复预约' : '上次结果待核对',
+      message: `${cfg.date} ${cfg.group.name} ${venue.name}\n申请编号：${previous.id}\n${previous.state === 'submitted' ? '本设备已有该账号同场次的提交记录。最终审批以学校为准。' : '上次提交可能已到达学校，已停止自动重试。请在学校原平台核对。'}` };
   }
   const available = await service.availability(cfg.date, venue.id);
   const choices = available.slots.filter(s => s.group === cfg.group.id && s.available && slotIsFuture(cfg.date, s.start) && (!cfg.preferredStart || s.start === cfg.preferredStart))
@@ -835,24 +919,30 @@ async function main(input) {
     selected: selected ? { id: selected.id, start: selected.start, end: selected.end, group: selected.group } : null });
   const summary = `${account.name || '当前账号'} · ${available.venue.name}\n${cfg.date} ${cfg.group.name}（${cfg.group.start}-${cfg.group.end}）`;
   if (cfg.action === 'query') {
-    return finish('查询完成（未提交预约）', summary + '\n' + (selected ? `将选择 ${selected.start}-${selected.end}；符合条件的可用点 ${choices.length} 个。` : '所选场次或指定预约点暂无未开始的可用名额。') +
-      (previous ? '\n本场次已有本地记录，预约时将自动跳过。' : '') + '\n学校须知：\n' + (available.notice || '请在学校原平台阅读场馆使用须知。') + '\n确认设置后运行 action=book 或等待定时任务。');
+    return { status: 'query', title: '查询完成（未提交预约）', message: summary + '\n' + (selected ? `将选择 ${selected.start}-${selected.end}；符合条件的可用点 ${choices.length} 个。` : '所选场次或指定预约点暂无未开始的可用名额。') +
+      (previous ? '\n本场次已有本地记录，预约时将自动跳过。' : '') + '\n学校须知：\n' + (available.notice || '请在学校原平台阅读场馆使用须知。') + '\n确认设置后运行 action=book 或等待定时任务。' };
   }
-  if (!selected) return finish('暂无可预约名额', summary + (cfg.preferredStart ? `\n指定预约点：${cfg.preferredStart}` : '') + '\n预约点可能已开始或无名额；本次未提交，不会改约其他场次。');
+  if (!selected) return { status: 'unavailable', title: '暂无可预约名额',
+    message: summary + (cfg.preferredStart ? `\n指定预约点：${cfg.preferredStart}` : '') + '\n预约点可能已开始或无名额；本次未提交，不会改约其他场次。' };
   phase('提交前复查');
   const result = await service.submit({ contextId: available.contextId, slotId: selected.id, phone: cfg.phone, noticeAccepted: true });
   logEvent('INFO', 'BOOKING_RESULT', { id: result.record.id, state: result.record.state, stage: result.record.stage,
     needsReview: result.needsReview, verification: result.record.verification });
-  if (result.needsReview) return finish('提交结果待核对', summary + '\n' + result.record.message + '\n申请编号：' + result.record.id + '\n后续定时执行不会自动重复提交该场次。');
+  if (result.needsReview) return { status: 'uncertain', title: '提交结果待核对', recordId: result.record.id,
+    message: summary + '\n' + result.record.message + '\n申请编号：' + result.record.id + '\n后续定时执行不会自动重复提交该场次。' };
   const verification = result.record.verification;
   const verified = verification?.saved && (verification.progressed || verification.archived);
-  finish(verified ? '预约申请已提交' : '接口已受理，状态待核对', summary + `\n预约点：${selected.start}-${selected.end}\n申请编号：${result.record.id}\n` +
-    result.record.message + '\n' + (result.record.verification?.message || '') + '\n最终审批以学校原平台为准。');
+  return { status: verified ? 'submitted' : 'unverified', recordId: result.record.id, slot: `${selected.start}-${selected.end}`,
+    title: verified ? '预约申请已提交' : '接口已受理，状态待核对', message: summary + `\n预约点：${selected.start}-${selected.end}\n申请编号：${result.record.id}\n` +
+    result.record.message + '\n' + (result.record.verification?.message || '') + '\n最终审批以学校原平台为准。' };
 }
 if ((typeof $request !== 'undefined' && $request) || (typeof $response !== 'undefined' && $response)) {
   captureCookie();
 } else try {
   const input = readArguments();
+  if (typeof $script !== 'undefined' && $script.name === 'GymBook · 预约所选日期') {
+    must(input.action === 'bookDates', '没有收到日期插件参数，请从“按日期预约”插件的任务入口运行；本次未提交预约。');
+  }
   if (input.action === 'logs') {
     showTraceHistory();
   } else {
