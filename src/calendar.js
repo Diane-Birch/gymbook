@@ -1,0 +1,72 @@
+const CALENDAR_ORIGIN = 'http://gymbook.test';
+let calendarBooking = false;
+function isCalendarRequest() {
+  return typeof $request !== 'undefined' && $request && /^http:\/\/gymbook\.test(?::80)?(?:\/|$)/i.test($request.url || '');
+}
+function calendarHeader(name) {
+  const headers = $request.headers || {};
+  const key = Object.keys(headers).find(k => k.toLowerCase() === name);
+  return key ? String(headers[key]) : '';
+}
+function calendarResponse(status, body, html = false) {
+  return { response: { status, headers: {
+    'Content-Type': (html ? 'text/html' : 'application/json') + '; charset=utf-8',
+    'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
+    'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  }, body: html ? body : JSON.stringify(body) } };
+}
+function calendarReply(status, body, html = false) {
+  if (done) return;
+  done = true;
+  $done(calendarResponse(status, body, html));
+}
+function calendarResult(title, content) {
+  // Return only reduced, redacted results. Credentials and raw school responses stay in Loon.
+  return calendarResponse(200, { title, content, batch: dateBatch ? safeValue(JSON.parse(JSON.stringify(dateBatch))) : null });
+}
+function openCalendar() {
+  done = true;
+  const content = '在 Safari 打开 ' + CALENDAR_ORIGIN + '/，点“选择日期”后在日历中勾选，再点“预约所选日期”。请保持 Loon 和按日期预约插件开启。';
+  try { $notification.post('GymBook', '点击打开预约日历', content, { openUrl: CALENDAR_ORIGIN + '/' }); }
+  catch { /* The URL is also included in the task result. */ }
+  $done({ title: 'GymBook · 预约日历', content });
+}
+async function serveCalendar() {
+  const path = String($request.url).replace(/^http:\/\/gymbook\.test(?::80)?/i, '').split('?')[0] || '/';
+  const method = String($request.method || 'GET').toUpperCase();
+  try {
+    if (method === 'GET' && path === '/') return calendarReply(200, CALENDAR_HTML, true);
+    if (method === 'GET' && path === '/api/config') {
+      const saved = readJSON(SETTINGS_KEY, {});
+      return calendarReply(200, { version: VERSION, today: chinaDate(),
+        lastDate: new Date(Date.parse(chinaDate()) + 90 * 86400000).toISOString().slice(0, 10),
+        maxDates: 30, hasCookie: !!(saved && typeof saved.cookie === 'string' && saved.cookie.trim()), groups: GROUPS });
+    }
+    must(path === '/api/book', '页面不存在。', 404);
+    must(method === 'POST', '预约需要点击页面中的预约按钮。', 405);
+    // A same-origin JSON POST plus a custom header rejects forms and cross-site fetches.
+    // OPTIONS is deliberately rejected and no CORS headers are issued.
+    must(calendarHeader('origin') === CALENDAR_ORIGIN && calendarHeader('x-gymbook-ui') === 'calendar', '请从预约日历页面操作。', 403);
+    must(/^application\/json(?:\s*;|$)/i.test(calendarHeader('content-type')), '请求格式错误。', 415);
+    must(typeof $request.body === 'string' && $request.body.length <= 8192, '预约参数过长或缺失。');
+    let input;
+    try { input = JSON.parse($request.body); } catch { throw new AppError('预约参数不是有效 JSON。'); }
+    const allowed = ['dates', 'session', 'preferredStart', 'venueId', 'phone', 'notify', 'logDetail'];
+    must(input && typeof input === 'object' && !Array.isArray(input) && Object.keys(input).every(k => allowed.includes(k)), '预约参数含不支持的字段。');
+    must(Array.isArray(input.dates) && input.dates.length >= 1 && input.dates.length <= 30 &&
+      input.dates.every(d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)), '请在日历中选择 1 至 30 个日期。');
+    for (const key of ['session', 'preferredStart', 'venueId', 'phone']) must(input[key] === undefined || typeof input[key] === 'string', '预约设置格式不正确。');
+    const { dates, ...options } = input;
+    const booking = { ...options, action: 'bookDates', bookingDates: dates.join(',') };
+    // Validate the entire selection before starting any school calls.
+    configuration(booking);
+    calendarBooking = true;
+    beginTrace();
+    setTimeout(() => finish('执行超时', '本次执行已停止；如已开始提交，请先在学校原平台核对。'), 400000);
+    await main(booking);
+  } catch (error) {
+    if (calendarBooking) reportError(error);
+    else calendarReply(error.status || 400, { error: sanitize(error.message || '无法打开预约日历。') });
+  }
+}

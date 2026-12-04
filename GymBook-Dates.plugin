@@ -1,23 +1,22 @@
 #!name = GymBook · 按日期预约
-#!desc = v1.4.0 填写一个或多个具体日期，运行“预约所选日期”后逐日提交并汇总结果。可单独使用；沿用现有 Cookie 和预约记录。没有定时任务，不修改每日预约设置。实际开放日期及审批以学校为准。
+#!desc = v1.5.0 点击主页或在 Safari 打开 http://gymbook.test/。点“选择日期”弹出日历，可点选一天或多天，再一键预约并查看逐日结果。请保持 Loon 开启；Cookie 沿用自动获取的值。没有定时任务，不修改每日预约设置。
 #!author = GymBook
-#!homepage = https://github.com/Diane-Birch/gymbook
+#!homepage = http://gymbook.test/
+#!openUrl = http://gymbook.test/
 #!loon_version = 3.5.1(983)
 #!date = 2026-12-05
 #!tag = 工具,预约
 
-[Argument]
-bookingDates = input,"",tag=预约日期（可填多个）,desc=格式YYYY-MM-DD；例如2026-12-06，2026-12-08；逗号或空格分隔；每次最多30天；仅处理填写的日期
-session = select,"晚间","上午","午后","下午","傍晚",tag=预约场次,desc=所有日期使用同一场次；上午10:20至12:00；午后14至16；下午16至18；傍晚18至20；晚间20至21:50
-preferredStart = input,"",tag=具体入场时间（可留空）,desc=例如20:20；所有日期使用同一起点；留空逐日选择该场次未开始的首个可用点
-venueId = input,"",tag=场地编号（可留空）,desc=只有一个场地时自动选择；多个场地时需指定编号
-phone = input,"",tag=手机号（可留空）,desc=默认使用学校账号的联系方式
-notify = switch,true,tag=结果通知,desc=运行结束后汇总每个日期的结果；日志始终保留
-logDetail = select,"完整","摘要",tag=接口日志,desc=完整模式记录请求和响应并隐藏凭证；摘要模式保留接口状态与结果
+[Host]
+gymbook.test = 203.0.113.1
+
+[Rule]
+DOMAIN,gymbook.test,DIRECT
 
 [Script]
-response if ${url} ~= /^https:\/\/xg\.swfu\.edu\.cn\/ydxg\/api\/yl-ground-facilities\/openapi\/[A-Za-z0-9_-]+\/getInitDataSource(?:\?|$)/ then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.4.0", `{"action":"capture"}`) with tag="GymBook · 自动更新 Cookie", requires_body=true, timeout=10, debug=true
-generic then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.4.0", {${bookingDates}, ${session}, ${preferredStart}, ${venueId}, ${phone}, ${notify}, ${logDetail}}) with tag="GymBook · 预约所选日期", timeout=420, debug=true
+request if ${url} ~= /^http:\/\/gymbook\.test(?::80)?(?:\/|$)/ then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.0", `{"action":"calendar"}`) with tag="GymBook · 预约日历页面", requires_body=true, timeout=420, debug=true
+response if ${url} ~= /^https:\/\/xg\.swfu\.edu\.cn\/ydxg\/api\/yl-ground-facilities\/openapi\/[A-Za-z0-9_-]+\/getInitDataSource(?:\?|$)/ then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.0", `{"action":"capture"}`) with tag="GymBook · 自动更新 Cookie", requires_body=true, timeout=10, debug=true
+generic then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.0", `{"action":"calendar"}`) with tag="GymBook · 打开预约日历", timeout=10, debug=true
 
 [MitM]
 hostname = xg.swfu.edu.cn

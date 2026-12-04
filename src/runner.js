@@ -111,14 +111,18 @@ async function bookOneDate(cfg, account, store, service, venue) {
     title: verified ? '预约申请已提交' : '接口已受理，状态待核对', message: summary + `\n预约点：${selected.start}-${selected.end}\n申请编号：${result.record.id}\n` +
     result.record.message + '\n' + (result.record.verification?.message || '') + '\n最终审批以学校原平台为准。' };
 }
-if ((typeof $request !== 'undefined' && $request) || (typeof $response !== 'undefined' && $response)) {
+if (isCalendarRequest()) {
+  serveCalendar();
+} else if ((typeof $request !== 'undefined' && $request) || (typeof $response !== 'undefined' && $response)) {
   captureCookie();
 } else try {
   const input = readArguments();
   if (typeof $script !== 'undefined' && $script.name === 'GymBook · 预约所选日期') {
     must(input.action === 'bookDates', '没有收到日期插件参数，请从“按日期预约”插件的任务入口运行；本次未提交预约。');
   }
-  if (input.action === 'logs') {
+  if (input.action === 'calendar' || (typeof $script !== 'undefined' && $script.name === 'GymBook · 打开预约日历')) {
+    openCalendar();
+  } else if (input.action === 'logs') {
     showTraceHistory();
   } else {
     beginTrace();

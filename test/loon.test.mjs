@@ -224,7 +224,7 @@ test('invalid action fails before network requests', async () => {
 test('every request has a response, full payload log, duration and matching sequence number', async () => {
   const r = await run({ name: 'remote-file.js' });
   const text = r.logs.join('\n');
-  assert.match(text, /GymBook v1\.4\.0.*BOOT/);
+  assert.match(text, /GymBook v1\.5\.0.*BOOT/);
   assert.match(text, /RUN_START/); assert.match(text, /RUN_RESULT/);
   for (let i = 1; i <= r.calls.length; i++) {
     assert(text.includes(`#${i} REQUEST `)); assert(text.includes(`#${i} RESPONSE `));
@@ -592,7 +592,7 @@ test('native settings plugin has declared bindings, remote scripts and dynamic c
   assert.equal(entries.length, 3);
   for (const entry of entries) {
     assert.match(entry, /debug=true/);
-    assert.match(entry, /script\("https:\/\/raw.githubusercontent.com\/Diane-Birch\/gymbook\/main\/gymbook.js\?v=1.4.0"/);
+    assert.match(entry, /script\("https:\/\/raw.githubusercontent.com\/Diane-Birch\/gymbook\/main\/gymbook.js\?v=1.5.0"/);
   }
   const cron = entries.find(l => l.startsWith('cron'));
   assert.match(cron, /^cron \$\{cronExpression\}/);
@@ -749,11 +749,8 @@ test('Cookie capture after panel save retains the shared two-day booking offset'
 });
 
 function datesInvocation(edits = {}) {
-  const values = {};
-  for (const [, key, value] of datesPlugin.matchAll(/^(\w+) = (?:input|select|switch),([^,\n]+),/gm)) values[key] = JSON.parse(value);
-  Object.assign(values, edits);
-  const line = datesPlugin.split('\n').find(l => l.startsWith('generic '));
-  return Object.fromEntries([...line.match(/, \{(.+)\}\) with/)[1].matchAll(/\$\{(\w+)\}/g)].map(([, key]) => [key, values[key]]));
+  // Preserve regression coverage for the v1.4/direct-JS batch entry.
+  return { bookingDates: '', session: '晚间', preferredStart: '', venueId: '', phone: '', notify: true, logDetail: '完整', ...edits };
 }
 async function runDates(bookingDates, options = {}, edits = {}) {
   const storage = options.storage || (await run({ httpContext: bookingPage() })).storage;
@@ -761,15 +758,96 @@ async function runDates(bookingDates, options = {}, edits = {}) {
 }
 const bookedDates = r => writes(r).filter(c => c.path.endsWith('saveHdcdsq')).map(c => c.body.cdjysjdDTO[0].kssj.slice(0, 10));
 
-test('date plugin provides one manual booking task with all declared fields and no cron', () => {
+function calendarContext(path = '/', { method = 'GET', headers = {}, body } = {}) {
+  return { $request: { url: 'http://gymbook.test' + path, method, body,
+    headers: { Origin: 'http://gymbook.test', 'Content-Type': 'application/json', 'X-GymBook-UI': 'calendar', ...headers } } };
+}
+async function runCalendar(payload, options = {}, request = {}) {
+  const storage = options.storage || (await run({ httpContext: bookingPage() })).storage;
+  return run({ ...options, storage, rawArgument: { action: 'calendar' },
+    httpContext: calendarContext('/api/book', { method: 'POST', body: JSON.stringify(payload), ...request }) });
+}
+
+test('calendar HTML, public configuration and launcher never call school or reveal cookies', async () => {
+  const storage = (await run({ httpContext: bookingPage() })).storage;
+  for (const path of ['/', '/api/config']) {
+    const r = await run({ storage, httpContext: calendarContext(path) });
+    assert.equal(r.calls.length, 0); assert.equal(r.result.response.status, 200);
+    assert.equal(r.result.response.headers['Cache-Control'], 'no-store');
+    assert(!JSON.stringify(r.result).includes('capture-sid'));
+    if (path === '/') assert.match(r.result.response.body, /<dialog id="calendar"/);
+    else { const data = JSON.parse(r.result.response.body); assert.equal(data.today, '2026-12-03'); assert.equal(data.hasCookie, true); assert(!('cookie' in data)); }
+  }
+  const launcher = await run({ rawArgument: { action: 'calendar' } });
+  assert.equal(launcher.calls.length, 0); assert.equal(launcher.notifications[0][3].openUrl, 'http://gymbook.test/');
+  const missingArgs = await run({ name: 'GymBook · 打开预约日历', rawArgument: {} });
+  assert.equal(missingArgs.calls.length, 0); assert.match(missingArgs.result.title, /预约日历/);
+});
+
+test('calendar books only clicked dates, shares duplicate protection and preserves daily settings', async () => {
+  const storage = (await run({ args: { action: 'setup', daysAhead: 2, session: '上午' } })).storage;
+  const before = storage.get(PREFIX + 'remoteSettings');
+  const payload = { dates: ['2026-12-08', '2026-12-06'], session: 'night', preferredStart: '20:16' };
+  const r = await runCalendar(payload, { storage });
+  assert.deepEqual(bookedDates(r), ['2026-12-06', '2026-12-08']);
+  const data = JSON.parse(r.result.response.body);
+  assert.equal(data.batch.results.length, 2); assert(data.batch.results.every(x => x.status === 'submitted'));
+  assert.equal(storage.get(PREFIX + 'remoteSettings'), before);
+  assert.match(r.logs.join('\n'), /BATCH_DATE_RESULT/);
+  assert(!r.result.response.body.includes('test-session')); assert(!r.result.response.body.includes('refreshed-test-token'));
+  const retry = await runCalendar(payload, { storage });
+  assert.equal(writes(retry).length, 0); assert(JSON.parse(retry.result.response.body).batch.results.every(x => x.status === 'skipped'));
+});
+
+test('calendar rejects GET bookings, cross-origin forms, preflight and credential injection before any school request', async () => {
+  const payload = { dates: ['2026-12-06'] };
+  const invalid = [
+    { method: 'GET', body: undefined }, { method: 'OPTIONS' },
+    { headers: { Origin: 'https://evil.example' } }, { headers: { Origin: 'null' } },
+    { headers: { Origin: '' } }, { headers: { 'X-GymBook-UI': '' } },
+    { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } },
+    { body: '{broken' }, { body: JSON.stringify({ ...payload, cookie: 'sid=injected' }) },
+    { body: JSON.stringify({ ...payload, action: 'book' }) }, { body: 'x'.repeat(8193) }
+  ];
+  for (const request of invalid) {
+    const r = await runCalendar(payload, {}, request);
+    assert(r.result.response.status >= 400); assert.equal(r.calls.length, 0);
+    assert(!('Access-Control-Allow-Origin' in r.result.response.headers));
+  }
+});
+
+test('calendar validates all selected dates atomically, including past, missing, impossible and excessive dates', async () => {
+  for (const dates of [[], null, '2026-12-06', ['2026-12-06', '2026-12-02'], ['2026-12-06', '2027-02-30'],
+    ['2026-12-06', '2027-04-01'], Array(31).fill('2026-12-06')]) {
+    const r = await runCalendar({ dates });
+    assert.equal(r.result.response.status, 400); assert.equal(r.calls.length, 0);
+  }
+  const missingCookie = await runCalendar({ dates: ['2026-12-06'] }, { storage: new Map() });
+  assert.equal(missingCookie.calls.length, 0); assert.match(missingCookie.result.response.body, /凭证不能为空/);
+});
+
+test('calendar responds with per-day availability and stops after uncertain writes', async () => {
+  const payload = { dates: ['2026-12-06', '2026-12-08'] };
+  const mixed = await runCalendar(payload, { transform(path, reply, { body }) {
+    if (path.endsWith('getCdkfsjdBySysj') && JSON.stringify(body).includes('2026-12-06'))
+      reply.body = JSON.stringify({ code: 200, data: [{ value: 'slot-1', label: '20:14-20:15', disabled: true }] });
+  } });
+  assert.deepEqual(JSON.parse(mixed.result.response.body).batch.results.map(x => x.status), ['unavailable', 'submitted']);
+  const failed = await runCalendar(payload, { failure: 'saveProcessInfo' });
+  const data = JSON.parse(failed.result.response.body);
+  assert.equal(data.batch.results.length, 1); assert.match(data.content, /2026-12-08：未执行/);
+  assert.equal(bookedDates(failed).length, 1);
+});
+
+test('date plugin opens a calendar, intercepts its exact local host, and has no cron or date text field', () => {
   const lines = datesPlugin.split('\n');
   assert.equal(lines.filter(l => l.startsWith('generic ')).length, 1);
   assert.equal(lines.filter(l => l.startsWith('cron ')).length, 0);
   assert(!datesPlugin.includes('manualAction'));
-  const values = datesInvocation();
-  assert.equal(values.bookingDates, ''); assert(!('daysAhead' in values));
-  assert.equal(values.session, '晚间');
-  for (const value of Object.values(values)) assert.notEqual(value, undefined);
+  assert(!datesPlugin.includes('[Argument]'));
+  assert(lines.some(l => l.startsWith('request ') && l.includes('requires_body=true') && l.includes('timeout=420')));
+  assert.match(datesPlugin, /gymbook\.test = 203\.0\.113\.1/);
+  assert.match(datesPlugin, /generic .*"action":"calendar"/);
   assert(lines.some(l => l.startsWith('response ') && l.includes('requires_body=true')));
 });
 

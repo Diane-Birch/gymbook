@@ -158,5 +158,5 @@ function finish(title, message) {
   try {
     if (runtimeConfig.notify && typeof $notification !== 'undefined') $notification.post('GymBook', title, content);
   } catch (error) { logEvent('WARN', '通知发送失败', error && error.message || '系统未接受通知'); }
-  finally { $done({ title: 'GymBook · ' + title, content }); }
+  finally { $done(calendarBooking ? calendarResult(title, content) : { title: 'GymBook · ' + title, content }); }
 }
