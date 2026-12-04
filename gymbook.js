@@ -1,4 +1,4 @@
-/* GymBook Loon 1.5.0 — single-file remote script.
+/* GymBook Loon 1.5.1 — single-file remote script.
  * https://github.com/Diane-Birch/gymbook
  * Loon argument: {"cookie":"sid=YOUR_SID; BPM_SID=YOUR_BPM_SID","action":"book"}
  * Default: book today (Asia/Shanghai), night session. Enable debug logging.
@@ -9,9 +9,9 @@
  */
 (function () {
 "use strict";
-const VERSION = "1.5.0";
+const VERSION = "1.5.1";
 const ENTRY_ACTION = "remote";
-const CALENDAR_HTML = "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n<meta name=\"color-scheme\" content=\"light\">\n<title>GymBook · 预约日历</title>\n<style>\n:root{font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;color:#18362d;background:#f3f6f3;--green:#176448;--muted:#667b70}\n*{box-sizing:border-box}body{margin:0}main{max-width:560px;margin:auto;padding:32px 20px max(30px,env(safe-area-inset-bottom))}.eyebrow{font-size:12px;letter-spacing:2px;color:var(--green);font-weight:700}h1{font-size:30px;letter-spacing:-1px;margin:12px 0 8px}p{line-height:1.6;margin:8px 0;color:var(--muted);font-size:14px}button,input,select{font:inherit}button{cursor:pointer;border:0;border-radius:14px;min-height:46px;padding:12px 16px;background:#e7eee9;color:var(--green);font-weight:600;-webkit-tap-highlight-color:transparent}button:disabled{cursor:default;opacity:.45}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #84bba3;outline-offset:2px}.card{background:white;border:1px solid #e3eae4;border-radius:22px;padding:20px;margin-top:18px}.card h2{font-size:17px;margin:0 0 14px}.status{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);margin-top:20px}.dot{height:7px;width:7px;background:#adbdaf;border-radius:50%}.ready .dot{background:#28986c}.primary{background:var(--green);color:#fff;width:100%;box-shadow:0 5px 12px #17644816}.date-trigger{display:flex;justify-content:space-between;align-items:center;width:100%;text-align:left;background:#f0f5f1;border:1px solid #d5e5d9}.date-trigger span:last-child{font-weight:400;font-size:14px}.chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}.chip{font-size:13px;background:#edf5ee;border-radius:9px;padding:7px 10px}.empty{font-size:13px;color:var(--muted);margin:12px 0 0}.field{display:block;margin:18px 0 0;font-size:14px;font-weight:600}.field:first-child{margin-top:0}input,select{width:100%;min-height:48px;margin-top:8px;border:1px solid #dbe4dd;border-radius:12px;padding:11px;background:#fafcf9;color:#18362d;font-weight:400}input[type=checkbox]{width:19px;min-height:19px;margin:0;accent-color:var(--green)}.check{display:flex;align-items:center;gap:10px;font-size:14px;margin-top:16px}small{display:block;font-size:12px;color:var(--muted);font-weight:400;line-height:1.6;margin-top:5px}details{margin-top:20px}summary{font-size:14px;cursor:pointer;color:var(--muted)}.footer{margin-top:22px}.hint{text-align:center;font-size:12px}.message{white-space:pre-wrap;font-size:14px;line-height:1.7;overflow-wrap:anywhere}.error{color:#a33b32}.notice{background:#fff5e5;border-radius:12px;padding:12px;color:#825f2c}.result{border-left:3px solid var(--green);padding-left:12px;margin-top:16px}.result p{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}.result strong{font-size:14px}#resultPanel:empty{display:none}.version{text-align:center;font-size:11px;margin-top:25px;color:#8a9a90}\ndialog{padding:0;border:0;border-radius:26px;width:calc(100% - 24px);max-width:440px;color:inherit;background:white;max-height:92dvh;overflow:auto;box-shadow:0 24px 80px #14332235}dialog::backdrop{background:#122c2266;backdrop-filter:blur(3px)}.sheet{padding:24px 18px max(22px,env(safe-area-inset-bottom))}.sheet-head,.month-nav,.sheet-actions{display:flex;align-items:center;justify-content:space-between;gap:12px}.sheet-head h2{font-size:20px;margin:0}.icon{padding:8px;min-width:44px;min-height:44px;border-radius:50%;font-size:22px;background:#f3f6f3}.month-nav{margin:20px 0 14px}.month-nav strong{font-size:18px}.weekdays,.days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}.weekdays{text-align:center;color:#8b9b92;font-size:12px;margin:0 0 10px}.days button{position:relative;min-height:45px;padding:10px 0;border-radius:12px;background:#f6f8f5;color:#233e31;font-size:16px;font-weight:500}.days button:disabled{background:transparent;color:#a7b3ab;opacity:.6}.days button[aria-pressed=true]{background:var(--green);color:white}.days button.today:after{content:\"\";position:absolute;width:4px;height:4px;border-radius:50%;background:currentColor;bottom:5px;left:calc(50% - 2px)}.sheet-actions{margin-top:18px}.sheet-actions .primary{flex:1}.calendar-hint{min-height:22px;margin-top:12px;font-size:12px}.calendar-hint.error{color:#a33b32}\n@media(max-width:360px){main{padding:24px 14px}.sheet{padding:20px 12px}.days{gap:3px}.days button{min-height:42px}}\n</style>\n</head>\n<body>\n<main>\n  <div class=\"eyebrow\">GYMBOOK / 预约日历</div>\n  <h1>把想去的日子，选好。</h1>\n  <p>点选一天或多天，一次预约所选日期。</p>\n  <div id=\"connection\" class=\"status\" role=\"status\"><span class=\"dot\"></span><span id=\"connectionText\">正在连接 Loon…</span></div>\n  <section class=\"card\">\n    <h2>预约日期</h2>\n    <button id=\"chooseDates\" class=\"date-trigger\" disabled aria-haspopup=\"dialog\"><span>选择日期</span><span>打开日历 ＋</span></button>\n    <div id=\"selectedDates\" class=\"chips\" aria-live=\"polite\"></div>\n    <p id=\"emptyDates\" class=\"empty\">还没有选择日期</p>\n    <small>按北京时间计算；可选范围不代表学校已开放预约。</small>\n  </section>\n  <section class=\"card\" id=\"options\">\n    <label class=\"field\" for=\"session\">预约场次<select id=\"session\" disabled></select></label>\n    <label class=\"field\" for=\"preferredStart\">具体入场时间（可留空）<input type=\"time\" id=\"preferredStart\" step=\"60\"><small>所有日期使用同一场次；时间留空则逐日选择首个可用点。</small></label>\n    <details><summary>更多设置</summary>\n      <label class=\"field\" for=\"venueId\">场地编号（可留空）<input id=\"venueId\" maxlength=\"120\" autocomplete=\"off\"><small>只有一个场地时自动选择。</small></label>\n      <label class=\"field\" for=\"phone\">手机号（可留空）<input id=\"phone\" type=\"tel\" maxlength=\"30\" autocomplete=\"off\"><small>留空使用学校账号的联系方式。</small></label>\n      <label class=\"check\"><input id=\"notify\" type=\"checkbox\" checked> 完成后发送 Loon 通知</label>\n    </details>\n  </section>\n  <div class=\"footer\"><button id=\"book\" class=\"primary\" disabled>请先选择日期</button><p class=\"hint\">点击后提交预约申请；最终审批以学校为准。</p></div>\n  <div id=\"resultPanel\" class=\"card\" aria-live=\"polite\"></div>\n  <p id=\"version\" class=\"version\">本机预约页面 · 请保持 Loon 开启</p>\n</main>\n<dialog id=\"calendar\" aria-labelledby=\"calendarTitle\">\n  <div class=\"sheet\">\n    <div class=\"sheet-head\"><h2 id=\"calendarTitle\">选择预约日期</h2><button id=\"closeCalendar\" class=\"icon\" aria-label=\"取消选择\">×</button></div>\n    <div class=\"month-nav\"><button id=\"prevMonth\" class=\"icon\" aria-label=\"上个月\">‹</button><strong id=\"monthLabel\" aria-live=\"polite\"></strong><button id=\"nextMonth\" class=\"icon\" aria-label=\"下个月\">›</button></div>\n    <div class=\"weekdays\" aria-hidden=\"true\"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>\n    <div id=\"days\" class=\"days\" role=\"group\" aria-label=\"可选择的日期\"></div>\n    <p id=\"calendarHint\" class=\"calendar-hint\" role=\"status\"></p>\n    <div class=\"sheet-actions\"><button id=\"clearDates\">清空</button><button id=\"confirmDates\" class=\"primary\">确定</button></div>\n  </div>\n</dialog>\n<script>\n(() => {\n  'use strict';\n  const $ = id => document.getElementById(id);\n  const storageKey = 'gymbook.calendar.v1';\n  let config, selected = new Set(), draft = new Set(), month = '', busy = false;\n  const pad = n => String(n).padStart(2, '0');\n  const monthOf = date => date.slice(0, 7);\n  const sorted = values => [...values].sort();\n  function message(text, error = false) {\n    const p = document.createElement('p'); p.className = 'message' + (error ? ' error' : ''); p.textContent = text;\n    $('resultPanel').replaceChildren(p);\n  }\n  function save() {\n    // Only non-credential preferences belong in browser storage.\n    try { localStorage.setItem(storageKey, JSON.stringify({ dates: sorted(selected), session: $('session').value,\n      preferredStart: $('preferredStart').value, venueId: $('venueId').value, notify: $('notify').checked })); } catch {}\n  }\n  function updateSelection() {\n    $('selectedDates').replaceChildren();\n    for (const date of sorted(selected)) {\n      const chip = document.createElement('span'); chip.className = 'chip'; chip.textContent = date; $('selectedDates').append(chip);\n    }\n    $('emptyDates').hidden = selected.size > 0;\n    $('chooseDates').firstElementChild.textContent = selected.size ? '已选 ' + selected.size + ' 天' : '选择日期';\n    $('book').disabled = busy || !config?.hasCookie || !selected.size;\n    $('book').textContent = busy ? '正在逐日预约，请保持页面打开…' : selected.size ? '预约所选 ' + selected.size + ' 天' : '请先选择日期';\n  }\n  function moveMonth(delta) {\n    const [y, m] = month.split('-').map(Number), date = new Date(Date.UTC(y, m - 1 + delta, 1));\n    month = date.getUTCFullYear() + '-' + pad(date.getUTCMonth() + 1); renderCalendar();\n  }\n  function renderCalendar() {\n    const [y, m] = month.split('-').map(Number);\n    $('monthLabel').textContent = y + ' 年 ' + m + ' 月';\n    $('prevMonth').disabled = month <= monthOf(config.today);\n    $('nextMonth').disabled = month >= monthOf(config.lastDate);\n    $('days').replaceChildren();\n    const offset = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7;\n    for (let i = 0; i < offset; i++) $('days').append(document.createElement('span'));\n    const count = new Date(Date.UTC(y, m, 0)).getUTCDate();\n    for (let d = 1; d <= count; d++) {\n      const date = month + '-' + pad(d), button = document.createElement('button');\n      button.type = 'button'; button.textContent = d; button.dataset.date = date;\n      button.setAttribute('aria-label', date + (date === config.today ? ' 今天' : ''));\n      button.setAttribute('aria-pressed', String(draft.has(date)));\n      button.disabled = date < config.today || date > config.lastDate;\n      if (date === config.today) button.classList.add('today');\n      button.addEventListener('click', () => {\n        if (draft.has(date)) draft.delete(date);\n        else if (draft.size >= config.maxDates) {\n          $('calendarHint').textContent = '每次最多选择 ' + config.maxDates + ' 天'; $('calendarHint').classList.add('error'); return;\n        } else draft.add(date);\n        button.setAttribute('aria-pressed', String(draft.has(date))); updateDraft();\n      });\n      $('days').append(button);\n    }\n    updateDraft();\n  }\n  function updateDraft() {\n    $('calendarHint').classList.remove('error');\n    $('calendarHint').textContent = '已选 ' + draft.size + ' 天 · 再点一次取消，可跨月选择';\n    $('confirmDates').textContent = draft.size ? '确定 · ' + draft.size + ' 天' : '确定';\n  }\n  $('chooseDates').addEventListener('click', () => {\n    draft = new Set(selected); month = monthOf(sorted(draft)[0] || config.today); renderCalendar(); $('calendar').showModal();\n  });\n  $('closeCalendar').addEventListener('click', () => $('calendar').close());\n  $('prevMonth').addEventListener('click', () => moveMonth(-1));\n  $('nextMonth').addEventListener('click', () => moveMonth(1));\n  $('clearDates').addEventListener('click', () => { draft.clear(); renderCalendar(); });\n  $('confirmDates').addEventListener('click', () => { selected = new Set(draft); updateSelection(); save(); $('calendar').close(); });\n  for (const input of $('options').querySelectorAll('input,select')) input.addEventListener('change', save);\n  async function getConfig() {\n    const response = await fetch('/api/config', { cache: 'no-store' });\n    const data = await response.json(); if (!response.ok) throw new Error(data.error || '无法读取 Loon 状态'); return data;\n  }\n  $('book').addEventListener('click', async () => {\n    if (busy || !config || !selected.size) return;\n    const dates = sorted(selected);\n    const payload = { dates, session: $('session').value, preferredStart: $('preferredStart').value,\n      venueId: $('venueId').value.trim(), phone: $('phone').value.trim(), notify: $('notify').checked, logDetail: '完整' };\n    const group = config.groups.find(g => g.id === payload.session);\n    if (payload.preferredStart && (!group || payload.preferredStart < group.start || payload.preferredStart >= group.end)) {\n      message('具体入场时间必须在所选场次内。', true); return;\n    }\n    busy = true; updateSelection(); $('chooseDates').disabled = true;\n    for (const input of $('options').querySelectorAll('input,select')) input.disabled = true;\n    message('正在处理 ' + dates.length + ' 个日期，请保持页面和 Loon 开启。完成后会在这里逐日显示结果。');\n    try {\n      const response = await fetch('/api/book', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GymBook-UI': 'calendar' }, body: JSON.stringify(payload) });\n      const data = await response.json();\n      if (!response.ok) throw new Error(data.error || '预约请求未被接受。');\n      if (!data || typeof data.content !== 'string') throw new Error('未收到有效的预约结果。');\n      message(data.title + '\\n\\n' + data.content);\n    } catch (error) {\n      message(error.message + '\\n若已开始预约，请先查看 Loon 本次日志和学校记录；页面不会自动重试。', true);\n    } finally {\n      busy = false; $('chooseDates').disabled = false;\n      for (const input of $('options').querySelectorAll('input,select')) input.disabled = false;\n      updateSelection();\n    }\n  });\n  async function init() {\n    try {\n      config = await getConfig();\n      if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(config.today) || !Array.isArray(config.groups)) throw new Error('Loon 页面版本不匹配，请更新插件。');\n      $('connection').classList.toggle('ready', config.hasCookie);\n      $('connectionText').textContent = config.hasCookie ? '已连接 Loon · 已保存 Cookie' : '还没有 Cookie：请先登录并进入学校预约页面，再刷新此页';\n      $('version').textContent = 'GymBook v' + config.version + ' · 北京时间 · 本机预约页面';\n      for (const group of config.groups) { const option = document.createElement('option'); option.value = group.id; option.textContent = group.name + ' · ' + group.start + '–' + group.end; $('session').append(option); }\n      $('session').value = 'night';\n      try {\n        const saved = JSON.parse(localStorage.getItem(storageKey) || '{}');\n        if (Array.isArray(saved.dates)) selected = new Set(saved.dates.filter(d => typeof d === 'string' && /^\\d{4}-\\d{2}-\\d{2}$/.test(d) && d >= config.today && d <= config.lastDate && new Date(d).toISOString().slice(0, 10) === d).slice(0, config.maxDates));\n        if (config.groups.some(g => g.id === saved.session)) $('session').value = saved.session;\n        if (typeof saved.preferredStart === 'string') $('preferredStart').value = saved.preferredStart;\n        if (typeof saved.venueId === 'string') $('venueId').value = saved.venueId;\n        if (typeof saved.notify === 'boolean') $('notify').checked = saved.notify;\n      } catch { /* Invalid browser preferences never affect Loon credentials. */ }\n      $('chooseDates').disabled = false; $('session').disabled = false; updateSelection();\n    } catch (error) {\n      $('connectionText').textContent = '未连接到 Loon';\n      message('请开启 Loon、脚本和“按日期预约”插件，再刷新本页。\\n' + error.message, true);\n    }\n  }\n  window.addEventListener('beforeunload', event => { if (busy) { event.preventDefault(); event.returnValue = ''; } });\n  init();\n})();\n</script>\n</body>\n</html>\n";
+const CALENDAR_HTML = "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n<meta name=\"color-scheme\" content=\"light\">\n<title>GymBook · 预约日历</title>\n<style>\n:root{font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;color:#18362d;background:#f3f6f3;--green:#176448;--muted:#667b70}\n*{box-sizing:border-box}body{margin:0}main{max-width:560px;margin:auto;padding:32px 20px max(30px,env(safe-area-inset-bottom))}.eyebrow{font-size:12px;letter-spacing:2px;color:var(--green);font-weight:700}h1{font-size:30px;letter-spacing:-1px;margin:12px 0 8px}p{line-height:1.6;margin:8px 0;color:var(--muted);font-size:14px}button,input,select{font:inherit}button{cursor:pointer;border:0;border-radius:14px;min-height:46px;padding:12px 16px;background:#e7eee9;color:var(--green);font-weight:600;-webkit-tap-highlight-color:transparent}button:disabled{cursor:default;opacity:.45}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #84bba3;outline-offset:2px}.card{background:white;border:1px solid #e3eae4;border-radius:22px;padding:20px;margin-top:18px}.card h2{font-size:17px;margin:0 0 14px}.status{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);margin-top:20px}.dot{height:7px;width:7px;background:#adbdaf;border-radius:50%}.ready .dot{background:#28986c}.primary{background:var(--green);color:#fff;width:100%;box-shadow:0 5px 12px #17644816}.date-trigger{display:flex;justify-content:space-between;align-items:center;width:100%;text-align:left;background:#f0f5f1;border:1px solid #d5e5d9}.date-trigger span:last-child{font-weight:400;font-size:14px}.chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}.chip{font-size:13px;background:#edf5ee;border-radius:9px;padding:7px 10px}.empty{font-size:13px;color:var(--muted);margin:12px 0 0}.field{display:block;margin:18px 0 0;font-size:14px;font-weight:600}.field:first-child{margin-top:0}input,select{width:100%;min-height:48px;margin-top:8px;border:1px solid #dbe4dd;border-radius:12px;padding:11px;background:#fafcf9;color:#18362d;font-weight:400}input[type=checkbox]{width:19px;min-height:19px;margin:0;accent-color:var(--green)}.check{display:flex;align-items:center;gap:10px;font-size:14px;margin-top:16px}small{display:block;font-size:12px;color:var(--muted);font-weight:400;line-height:1.6;margin-top:5px}details{margin-top:20px}summary{font-size:14px;cursor:pointer;color:var(--muted)}.footer{margin-top:22px}.hint{text-align:center;font-size:12px}.message{white-space:pre-wrap;font-size:14px;line-height:1.7;overflow-wrap:anywhere}.error{color:#a33b32}.notice{background:#fff5e5;border-radius:12px;padding:12px;color:#825f2c}.result{border-left:3px solid var(--green);padding-left:12px;margin-top:16px}.result p{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}.result strong{font-size:14px}#resultPanel:empty{display:none}.version{text-align:center;font-size:11px;margin-top:25px;color:#8a9a90}\ndialog{padding:0;border:0;border-radius:26px;width:calc(100% - 24px);max-width:440px;color:inherit;background:white;max-height:92dvh;overflow:auto;box-shadow:0 24px 80px #14332235}dialog::backdrop{background:#122c2266;backdrop-filter:blur(3px)}.sheet{padding:24px 18px max(22px,env(safe-area-inset-bottom))}.sheet-head,.month-nav,.sheet-actions{display:flex;align-items:center;justify-content:space-between;gap:12px}.sheet-head h2{font-size:20px;margin:0}.icon{padding:8px;min-width:44px;min-height:44px;border-radius:50%;font-size:22px;background:#f3f6f3}.month-nav{margin:20px 0 14px}.month-nav strong{font-size:18px}.weekdays,.days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}.weekdays{text-align:center;color:#8b9b92;font-size:12px;margin:0 0 10px}.days button{position:relative;min-height:45px;padding:10px 0;border-radius:12px;background:#f6f8f5;color:#233e31;font-size:16px;font-weight:500}.days button:disabled{background:transparent;color:#a7b3ab;opacity:.6}.days button[aria-pressed=true]{background:var(--green);color:white}.days button.today:after{content:\"\";position:absolute;width:4px;height:4px;border-radius:50%;background:currentColor;bottom:5px;left:calc(50% - 2px)}.sheet-actions{margin-top:18px}.sheet-actions .primary{flex:1}.calendar-hint{min-height:22px;margin-top:12px;font-size:12px}.calendar-hint.error{color:#a33b32}\n@media(max-width:360px){main{padding:24px 14px}.sheet{padding:20px 12px}.days{gap:3px}.days button{min-height:42px}}\n</style>\n</head>\n<body>\n<main>\n  <div class=\"eyebrow\">GYMBOOK / 预约日历</div>\n  <h1>把想去的日子，选好。</h1>\n  <p>点选一天或多天，一次预约所选日期。</p>\n  <div id=\"connection\" class=\"status\" role=\"status\"><span class=\"dot\"></span><span id=\"connectionText\">正在连接 Loon…</span></div>\n  <section class=\"card\">\n    <h2>预约日期</h2>\n    <button id=\"chooseDates\" class=\"date-trigger\" disabled aria-haspopup=\"dialog\"><span>选择日期</span><span>打开日历 ＋</span></button>\n    <div id=\"selectedDates\" class=\"chips\" aria-live=\"polite\"></div>\n    <p id=\"emptyDates\" class=\"empty\">还没有选择日期</p>\n    <small>按北京时间计算；可选范围不代表学校已开放预约。</small>\n  </section>\n  <section class=\"card\" id=\"options\">\n    <label class=\"field\" for=\"session\">预约场次<select id=\"session\" disabled></select></label>\n    <label class=\"field\" for=\"preferredStart\">具体入场时间（可留空）<input type=\"time\" id=\"preferredStart\" step=\"60\"><small>所有日期使用同一场次；时间留空则逐日选择首个可用点。</small></label>\n    <details><summary>更多设置</summary>\n      <label class=\"field\" for=\"venueId\">场地编号（可留空）<input id=\"venueId\" maxlength=\"120\" autocomplete=\"off\"><small>只有一个场地时自动选择。</small></label>\n      <label class=\"field\" for=\"phone\">手机号（可留空）<input id=\"phone\" type=\"tel\" maxlength=\"30\" autocomplete=\"off\"><small>留空使用学校账号的联系方式。</small></label>\n      <label class=\"check\"><input id=\"notify\" type=\"checkbox\" checked> 完成后发送 Loon 通知</label>\n    </details>\n  </section>\n  <div class=\"footer\"><button id=\"book\" class=\"primary\" disabled>请先选择日期</button><p class=\"hint\">点击后提交预约申请；最终审批以学校为准。</p></div>\n  <button id=\"recheck\" style=\"width:100%;margin-top:8px\" disabled>核对最近一条申请（不重新提交）</button>\n  <div id=\"resultPanel\" class=\"card\" aria-live=\"polite\"></div>\n  <p id=\"version\" class=\"version\">本机预约页面 · 请保持 Loon 开启</p>\n</main>\n<dialog id=\"calendar\" aria-labelledby=\"calendarTitle\">\n  <div class=\"sheet\">\n    <div class=\"sheet-head\"><h2 id=\"calendarTitle\">选择预约日期</h2><button id=\"closeCalendar\" class=\"icon\" aria-label=\"取消选择\">×</button></div>\n    <div class=\"month-nav\"><button id=\"prevMonth\" class=\"icon\" aria-label=\"上个月\">‹</button><strong id=\"monthLabel\" aria-live=\"polite\"></strong><button id=\"nextMonth\" class=\"icon\" aria-label=\"下个月\">›</button></div>\n    <div class=\"weekdays\" aria-hidden=\"true\"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>\n    <div id=\"days\" class=\"days\" role=\"group\" aria-label=\"可选择的日期\"></div>\n    <p id=\"calendarHint\" class=\"calendar-hint\" role=\"status\"></p>\n    <div class=\"sheet-actions\"><button id=\"clearDates\">清空</button><button id=\"confirmDates\" class=\"primary\">确定</button></div>\n  </div>\n</dialog>\n<script>\n(() => {\n  'use strict';\n  const $ = id => document.getElementById(id);\n  const storageKey = 'gymbook.calendar.v1';\n  let config, selected = new Set(), draft = new Set(), month = '', busy = false, operation = 'book';\n  const pad = n => String(n).padStart(2, '0');\n  const monthOf = date => date.slice(0, 7);\n  const sorted = values => [...values].sort();\n  function message(text, error = false) {\n    const p = document.createElement('p'); p.className = 'message' + (error ? ' error' : ''); p.textContent = text;\n    $('resultPanel').replaceChildren(p);\n  }\n  function save() {\n    // Only non-credential preferences belong in browser storage.\n    try { localStorage.setItem(storageKey, JSON.stringify({ dates: sorted(selected), session: $('session').value,\n      preferredStart: $('preferredStart').value, venueId: $('venueId').value, notify: $('notify').checked })); } catch {}\n  }\n  function updateSelection() {\n    $('selectedDates').replaceChildren();\n    for (const date of sorted(selected)) {\n      const chip = document.createElement('span'); chip.className = 'chip'; chip.textContent = date; $('selectedDates').append(chip);\n    }\n    $('emptyDates').hidden = selected.size > 0;\n    $('chooseDates').firstElementChild.textContent = selected.size ? '已选 ' + selected.size + ' 天' : '选择日期';\n    $('book').disabled = busy || !config?.hasCookie || !selected.size;\n    $('recheck').disabled = busy || !config?.hasCookie;\n    $('book').textContent = busy ? (operation === 'check' ? '正在核对申请，不重新提交…' : '正在逐日预约，请保持页面打开…') : selected.size ? '预约所选 ' + selected.size + ' 天' : '请先选择日期';\n  }\n  function moveMonth(delta) {\n    const [y, m] = month.split('-').map(Number), date = new Date(Date.UTC(y, m - 1 + delta, 1));\n    month = date.getUTCFullYear() + '-' + pad(date.getUTCMonth() + 1); renderCalendar();\n  }\n  function renderCalendar() {\n    const [y, m] = month.split('-').map(Number);\n    $('monthLabel').textContent = y + ' 年 ' + m + ' 月';\n    $('prevMonth').disabled = month <= monthOf(config.today);\n    $('nextMonth').disabled = month >= monthOf(config.lastDate);\n    $('days').replaceChildren();\n    const offset = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7;\n    for (let i = 0; i < offset; i++) $('days').append(document.createElement('span'));\n    const count = new Date(Date.UTC(y, m, 0)).getUTCDate();\n    for (let d = 1; d <= count; d++) {\n      const date = month + '-' + pad(d), button = document.createElement('button');\n      button.type = 'button'; button.textContent = d; button.dataset.date = date;\n      button.setAttribute('aria-label', date + (date === config.today ? ' 今天' : ''));\n      button.setAttribute('aria-pressed', String(draft.has(date)));\n      button.disabled = date < config.today || date > config.lastDate;\n      if (date === config.today) button.classList.add('today');\n      button.addEventListener('click', () => {\n        if (draft.has(date)) draft.delete(date);\n        else if (draft.size >= config.maxDates) {\n          $('calendarHint').textContent = '每次最多选择 ' + config.maxDates + ' 天'; $('calendarHint').classList.add('error'); return;\n        } else draft.add(date);\n        button.setAttribute('aria-pressed', String(draft.has(date))); updateDraft();\n      });\n      $('days').append(button);\n    }\n    updateDraft();\n  }\n  function updateDraft() {\n    $('calendarHint').classList.remove('error');\n    $('calendarHint').textContent = '已选 ' + draft.size + ' 天 · 再点一次取消，可跨月选择';\n    $('confirmDates').textContent = draft.size ? '确定 · ' + draft.size + ' 天' : '确定';\n  }\n  $('chooseDates').addEventListener('click', () => {\n    draft = new Set(selected); month = monthOf(sorted(draft)[0] || config.today); renderCalendar(); $('calendar').showModal();\n  });\n  $('closeCalendar').addEventListener('click', () => $('calendar').close());\n  $('prevMonth').addEventListener('click', () => moveMonth(-1));\n  $('nextMonth').addEventListener('click', () => moveMonth(1));\n  $('clearDates').addEventListener('click', () => { draft.clear(); renderCalendar(); });\n  $('confirmDates').addEventListener('click', () => { selected = new Set(draft); updateSelection(); save(); $('calendar').close(); });\n  for (const input of $('options').querySelectorAll('input,select')) input.addEventListener('change', save);\n  async function getConfig() {\n    const response = await fetch('/api/config', { cache: 'no-store' });\n    const data = await response.json(); if (!response.ok) throw new Error(data.error || '无法读取 Loon 状态'); return data;\n  }\n  $('book').addEventListener('click', async () => {\n    if (busy || !config || !selected.size) return;\n    const dates = sorted(selected);\n    const payload = { dates, session: $('session').value, preferredStart: $('preferredStart').value,\n      venueId: $('venueId').value.trim(), phone: $('phone').value.trim(), notify: $('notify').checked, logDetail: '完整' };\n    const group = config.groups.find(g => g.id === payload.session);\n    if (payload.preferredStart && (!group || payload.preferredStart < group.start || payload.preferredStart >= group.end)) {\n      message('具体入场时间必须在所选场次内。', true); return;\n    }\n    await performRequest('/api/book', payload, '正在处理 ' + dates.length + ' 个日期，请保持页面和 Loon 开启。完成后会在这里逐日显示结果。');\n  });\n  $('recheck').addEventListener('click', () => {\n    if (busy || !config) return;\n    performRequest('/api/check', {}, '正在核对最近一条申请，只查询状态，不重新提交预约…');\n  });\n  async function performRequest(path, payload, progress) {\n    operation = path === '/api/check' ? 'check' : 'book';\n    busy = true; updateSelection(); $('chooseDates').disabled = true;\n    for (const input of $('options').querySelectorAll('input,select')) input.disabled = true;\n    message(progress);\n    try {\n      const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GymBook-UI': 'calendar' }, body: JSON.stringify(payload) });\n      let data;\n      try { data = await response.json(); }\n      catch { throw new Error('网页未收到 Loon 的完整 JSON 结果（HTTP ' + response.status + '）。请查看 Loon 运行日志。'); }\n      if (!data || typeof data !== 'object') throw new Error('Loon 返回的结果格式异常，请查看本次运行日志。');\n      if (data.diagnostic?.code === 'SCHOOL_AUTH') {\n        $('connection').classList.remove('ready');\n        $('connectionText').textContent = 'Cookie / 登录状态已失效：请重新登录学校并打开预约表单更新';\n      } else if (data.authenticated && !['SCHOOL_ACCESS', 'SCHOOL_REDIRECT'].includes(data.diagnostic?.code)) {\n        $('connection').classList.add('ready');\n        $('connectionText').textContent = '已连接 Loon · 本次学校登录校验已通过';\n      }\n      if (!response.ok) throw new Error(data.error || '预约请求未被接受。');\n      if (!data || typeof data.content !== 'string') throw new Error('未收到有效的预约结果。');\n      message(data.title + '\\n\\n' + data.content, !!data.diagnostic && data.diagnostic.severity !== 'warning');\n    } catch (error) {\n      const detail = error instanceof TypeError ? '网页与 Loon 通信失败：' + error.message + '。这不能说明 Cookie 是否过期。' : error.message;\n      message(detail + '\\n若已开始预约，请先点“核对最近一条申请”或查看学校记录；页面不会自动重试。', true);\n    } finally {\n      busy = false; $('chooseDates').disabled = false;\n      for (const input of $('options').querySelectorAll('input,select')) input.disabled = false;\n      updateSelection();\n    }\n  }\n  async function init() {\n    try {\n      config = await getConfig();\n      if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(config.today) || !Array.isArray(config.groups)) throw new Error('Loon 页面版本不匹配，请更新插件。');\n      $('connection').classList.toggle('ready', config.hasCookie);\n      $('connectionText').textContent = config.hasCookie ? '已连接 Loon · Cookie 已保存（有效性以接口检查为准）' : '还没有 Cookie：请先登录并进入学校预约页面，再刷新此页';\n      $('version').textContent = 'GymBook v' + config.version + ' · 北京时间 · 本机预约页面';\n      for (const group of config.groups) { const option = document.createElement('option'); option.value = group.id; option.textContent = group.name + ' · ' + group.start + '–' + group.end; $('session').append(option); }\n      $('session').value = 'night';\n      try {\n        const saved = JSON.parse(localStorage.getItem(storageKey) || '{}');\n        if (Array.isArray(saved.dates)) selected = new Set(saved.dates.filter(d => typeof d === 'string' && /^\\d{4}-\\d{2}-\\d{2}$/.test(d) && d >= config.today && d <= config.lastDate && new Date(d).toISOString().slice(0, 10) === d).slice(0, config.maxDates));\n        if (config.groups.some(g => g.id === saved.session)) $('session').value = saved.session;\n        if (typeof saved.preferredStart === 'string') $('preferredStart').value = saved.preferredStart;\n        if (typeof saved.venueId === 'string') $('venueId').value = saved.venueId;\n        if (typeof saved.notify === 'boolean') $('notify').checked = saved.notify;\n      } catch { /* Invalid browser preferences never affect Loon credentials. */ }\n      $('chooseDates').disabled = false; $('session').disabled = false; updateSelection();\n    } catch (error) {\n      $('connectionText').textContent = '未连接到 Loon';\n      message('请开启 Loon、脚本和“按日期预约”插件，再刷新本页。\\n' + error.message, true);\n    }\n  }\n  window.addEventListener('beforeunload', event => { if (busy) { event.preventDefault(); event.returnValue = ''; } });\n  init();\n})();\n</script>\n</body>\n</html>\n";
 const SCHOOL = 'https://xg.swfu.edu.cn';
 const ROOT = '/ydxg/';
 const PROCESS_ID = 'd0acaeca-20f1-42dc-abe9-b7883abacb66';
@@ -178,7 +178,9 @@ function loonFetch(url, options) {
       if (parsed && parsed.data) {
         for (const value of [parsed.data.tokenId, parsed.data.authorization, parsed.data.sessionId]) rememberSecret(value);
       }
-      lastRequest = { id, method: options.method, path, label, state: 'responded', status, elapsedMs: Date.now() - start };
+      lastRequest = { id, method: options.method, path, label, state: 'responded', status, elapsedMs: Date.now() - start,
+        code: parsed?.code, businessCode: parsed?.data?.code,
+        upstreamMessage: redactText(plainText(parsed?.message || parsed?.meta?.message || parsed?.data?.msg || parsed?.msg || '')).slice(0, 500) };
       const rejected = status < 200 || status >= 300 || parsed?.meta?.success === false ||
         (parsed?.code !== undefined && Number(parsed.code) !== 200) ||
         (/(?:checkApplyLimit|saveProcessInfo)$/.test(path) && parsed?.data?.code !== 0);
@@ -190,6 +192,7 @@ function loonFetch(url, options) {
       logPayload(`#${id} RESPONSE_HEADERS`, response && response.headers || {});
       logPayload(`#${id} RESPONSE_BODY`, parsingError ? body : parsed);
       resolve({ status, ok: status >= 200 && status < 300,
+        loginPage: !!parsingError && /<(?:html|form)\b/i.test(String(body)) && /登录|sign[ -]?in|login/i.test(String(body)),
         headers: { getSetCookie: () => cookies },
         json: async () => {
           if (parsingError) throw parsingError;
@@ -241,6 +244,7 @@ function finish(title, message) {
   const content = sanitize(message + (dateBatch ? '\n\n' + dateBatchSummary() : ''));
   if (trace) {
     trace.state = 'finished'; trace.title = title; trace.finishedAt = new Date().toISOString();
+    trace.diagnostic = runDiagnostic;
   }
   logEvent('RESULT', 'RUN_RESULT · ' + title, { message: content, phase: diagnosticPhase,
     requestCount: trace ? trace.requests : requestNumber, writeRequestCount: trace ? trace.writeRequests : 0,
@@ -363,10 +367,11 @@ function logPayload(label, value) {
 }
 function reportError(error) {
   const code = error && error.code || 'ERROR';
+  runDiagnostic = problem(error);
   logEvent('ERROR', 'RUN_ERROR', { code, phase: diagnosticPhase,
     lastRequest, message: error && error.message || String(error) });
   finish(code === 'SCHOOL_AUTH' ? '请更新 Cookie' : '执行未完成',
-    `阶段：${diagnosticPhase}\n${error && error.message || '未知错误'}\n已发起 ${trace ? trace.writeRequests : 0} 次写入请求；详情见运行日志。`);
+    diagnosticText(runDiagnostic) + `\n已发起 ${trace ? trace.writeRequests : 0} 次写入请求；完整请求和响应保留在本次 Loon 运行日志。`);
 }
 function showTraceHistory() {
   emitLog(`[GymBook v${VERSION}] 查看最近接口日志（不连接学校）`);
@@ -389,6 +394,81 @@ function showTraceHistory() {
   }
 }
 
+// Diagnostics contain only reduced response metadata, never credentials or full payloads.
+let runDiagnostic = null;
+const PROBLEMS = {
+  SCHOOL_AUTH: ['Cookie / 登录状态已失效', '保持 Loon 和自动获取规则开启，在学校重新登录并进入预约表单；看到 Cookie 更新后再核对申请。'],
+  SCHOOL_ACCESS: ['学校拒绝访问（403）', 'HTTP 403 可能是权限或访问限制，不能仅凭它判定 Cookie 过期。请在学校原页面检查账号权限和登录状态。'],
+  SCHOOL_REDIRECT: ['学校接口发生重定向', '可能跳转到了登录页。请先在学校原页面确认登录状态，再进入预约表单更新 Cookie。'],
+  UPSTREAM_NETWORK: ['连接学校失败或超时', '检查网络和学校原页面是否能打开。若已发出提交请求，先核对最近一条申请；脚本不会自动重试写入。'],
+  UPSTREAM_HTTP: ['学校服务器返回 HTTP 错误', '稍后检查学校原页面；已开始提交时先核对申请。此错误不等于 Cookie 过期。'],
+  UPSTREAM_FORMAT: ['学校返回的数据格式异常', '接口返回了非 JSON 或缺少预期字段。请保留接口诊断；不能据此断定 Cookie 过期。'],
+  UPSTREAM_REJECTED: ['学校接口拒绝请求', '按学校返回的具体信息处理；若涉及申请资格、日期或次数限制，请在学校原平台核对。'],
+  SCHOOL_LIMIT: ['学校限制了本次申请', '核对学校开放日期、可预约次数及申请要求；只有学校允许的日期才能预约。'],
+  SCHOOL_QUALIFICATION: ['当前账号不具备申请资格', '请在学校原平台查看申请资格或联系学校处理。'],
+  WORKFLOW_REJECTED: ['审批流程提交被学校拒绝', '查看学校返回信息，并先在“我的申请”中核对这条申请；脚本已保留记录，避免重复提交。'],
+  RECORD_NOT_FOUND: ['回查未找到场地记录', '学校提交接口返回受理，但回查结果为空。可点“核对最近一条申请”；如持续为空，请用申请编号在学校核对。'],
+  WORKFLOW_NOT_ADVANCED: ['回查未确认流程进入审批', '已查到场地记录，但流程仍显示新建或申请环节。可再次核对，并在学校“我的申请”中确认。'],
+  VERIFY_FORMAT: ['回查字段不足，无法确认状态', '学校回查字段与预期不一致。请保存下面的字段和申请编号；先核对原平台，避免重新提交。'],
+  RECORD_MISMATCH: ['回查记录编号不一致', '回查数据不属于本次申请，已停止后续日期。请用申请编号在学校核对。'],
+  PREVIOUS_UNCERTAIN: ['上次提交结果仍待核对', '请点“核对最近一条申请”或在学校“我的申请”中查看。脚本不会重新提交这条申请。'],
+  VERIFICATION_PENDING: ['回查状态未确认', '提交接口已经明确返回成功；可点“核对最近一条申请”查看最新状态，或直接在学校“我的申请”中查看。'],
+  COOKIE_MISSING: ['尚未获取 Cookie', '保持 Loon 开启，在学校登录并进入预约表单，等 Cookie 自动更新后刷新本页。'],
+  BUSY: ['同一账号已有任务运行', '等待当前预约完成后再操作。'],
+  STORAGE: ['Loon 本地记录保存失败', '检查 Loon 存储后先核对学校记录；脚本已停止后续提交。'],
+  SLOT_TAKEN: ['预约点已被占用', '在已选择的场次内重新选择可用预约点。'],
+  SLOT_PAST: ['预约点已经开始', '选择尚未开始的预约时间。'],
+  INVALID_REQUEST: ['预约设置不正确', '按具体原因修改日期、场次或入场时间后再操作。']
+};
+function problem(error, options = {}) {
+  const code = options.code || error?.code || 'ERROR';
+  const [title, advice] = PROBLEMS[code] || ['执行未完成', '查看具体原因和接口信息；已开始提交时先核对学校记录。'];
+  const request = options.request || error?.request || null;
+  return safeValue({ code, title, reason: options.reason || error?.message || title,
+    advice: options.advice || advice, phase: options.phase || diagnosticPhase,
+    ...(request ? { request: Object.fromEntries(Object.entries(request).filter(([, value]) => value !== undefined)) } : {}),
+    ...(options.evidence ? { evidence: options.evidence } : {}) });
+}
+function schoolError(message, status, code) {
+  const error = new AppError(message, status, code);
+  error.request = lastRequest ? { ...lastRequest } : null;
+  return error;
+}
+function diagnosticText(diagnostic) {
+  if (!diagnostic) return '';
+  const d = diagnostic, r = d.request;
+  return `问题：${d.title}\n具体原因：${d.reason}\n发生阶段：${d.phase}\n错误代码：${d.code}` +
+    (r ? `\n接口：${r.label || ''}\n${r.method || ''} ${r.path || ''}\nHTTP：${r.status == null ? '未收到响应' : r.status}` +
+      (r.code == null ? '' : `；接口码：${r.code}`) + (r.businessCode == null ? '' : `；业务码：${r.businessCode}`) +
+      (r.upstreamMessage ? `\n学校返回：${r.upstreamMessage}` : '') : '') +
+    (d.evidence ? '\n核对字段：' + JSON.stringify(d.evidence) : '') + `\n处理建议：${d.advice}`;
+}
+function receiptText(record) {
+  const r = record?.receipt;
+  return r ? `提交接口反馈：HTTP ${r.status}；接口码 ${r.code}；业务码 ${r.businessCode}\n学校提交原文：${r.message || '(未提供)'}` : '';
+}
+function isVerified(record) {
+  const v = record?.verification;
+  return v?.saved === true && (v.progressed === true || v.archived === true);
+}
+function submissionAccepted(record) {
+  const r = record?.receipt;
+  // saveProcessInfo code=0 is the school's explicit successful submission receipt.
+  // v1.5 and earlier only persisted submitted/submitted after this same check passed.
+  return isVerified(record) || (record?.state === 'submitted' && record.stage === 'submitted') ||
+    (!!r && r.status >= 200 && r.status < 300 && r.businessCode === 0);
+}
+function recordDiagnostic(record) {
+  const diagnostic = record.verification?.diagnostic || record.diagnostic || problem(null, {
+    code: submissionAccepted(record) ? 'VERIFICATION_PENDING' : 'PREVIOUS_UNCERTAIN', phase: '核对历史申请',
+    reason: record.verification?.message || record.message || '旧版本未记录具体核对原因。' });
+  return submissionAccepted(record) ? { ...diagnostic, severity: 'warning', submitted: true } : diagnostic;
+}
+function mustStopAfterVerification(diagnostic) {
+  return diagnostic && ['SCHOOL_AUTH', 'SCHOOL_ACCESS', 'SCHOOL_REDIRECT', 'UPSTREAM_NETWORK', 'UPSTREAM_HTTP',
+    'UPSTREAM_REJECTED', 'RECORD_MISMATCH', 'STORAGE', 'BUSY'].includes(diagnostic.code);
+}
+
 class SchoolClient {
   constructor(account, { transport = loonFetch, onChange = () => {} } = {}) {
     this.account = account; this.transport = transport; this.onChange = onChange;
@@ -405,10 +485,10 @@ class SchoolClient {
     let response;
     try {
       response = await this.transport(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), timeout: 20000 });
-    } catch { throw new AppError('连接学校系统超时或失败。若正在提交，请先核对记录，避免重复申请。', 502, 'UPSTREAM_NETWORK'); }
-    if ([301, 302, 303, 307, 308, 401, 403].includes(response.status)) {
-      throw new AppError('学校登录已失效或访问受限，请重新登录原平台，在Loon 脚本参数中更新 Cookie。', 401, 'SCHOOL_AUTH');
-    }
+    } catch { throw schoolError('连接学校系统超时或失败，未收到该接口响应。', 502, 'UPSTREAM_NETWORK'); }
+    if (response.status === 401) throw schoolError('学校返回 HTTP 401，登录状态已失效。', 401, 'SCHOOL_AUTH');
+    if (response.status === 403) throw schoolError('学校返回 HTTP 403，当前请求被拒绝访问。', 403, 'SCHOOL_ACCESS');
+    if ([301, 302, 303, 307, 308].includes(response.status)) throw schoolError('学校接口返回重定向，未取得预约接口数据。', 401, 'SCHOOL_REDIRECT');
     for (const raw of response.headers.getSetCookie?.() || []) {
       const pair = raw.split(';')[0]; const at = pair.indexOf('='); const name = pair.slice(0, at);
       if (at > 0 && ['sid', 'BPM_SID'].includes(name)) {
@@ -416,20 +496,26 @@ class SchoolClient {
       }
     }
     let json;
-    try { json = await response.json(); } catch { throw new AppError('学校未返回接口数据，登录可能已失效，请在Loon 脚本参数中更新 Cookie。', 502, 'SCHOOL_AUTH'); }
+    try { json = await response.json(); } catch {
+      const code = response.status >= 500 ? 'UPSTREAM_HTTP' : response.loginPage ? 'SCHOOL_REDIRECT' : 'UPSTREAM_FORMAT';
+      throw schoolError(`学校返回 HTTP ${response.status}，内容${response.loginPage ? '疑似登录页面' : '不是有效 JSON'}。`, 502, code);
+    }
+    if (!json || typeof json !== 'object' || Array.isArray(json)) throw schoolError('学校 JSON 响应不是预期的数据对象。', 502, 'UPSTREAM_FORMAT');
     this.onChange();
-    let message = plainText(json?.message || json?.meta?.message || '学校系统暂时未接受请求。').slice(0, 500);
+    let message = plainText(json?.message || json?.meta?.message || json?.msg || '学校系统暂时未接受请求。');
     for (const value of [a.authorization, ...Object.values(a.cookies)]) if (value) message = message.split(value).join('[已隐藏]');
+    message = redactText(message).slice(0, 500);
     if (!response.ok || json?.meta?.success === false || (json?.code !== undefined && Number(json.code) !== 200)) {
-      const expired = [401, 403].includes(Number(json?.code)) || /未登录|登录失效|登录超时|重新登录|token.*(?:失效|过期)/i.test(message);
-      throw new AppError(expired ? '学校登录已失效，请在Loon 脚本参数中更新 Cookie。' : message, expired ? 401 : 502, expired ? 'SCHOOL_AUTH' : 'UPSTREAM_REJECTED');
+      const expired = Number(json?.code) === 401 || /(?:未|没有|尚未)登[录陆]|(?:请|需要|必须)(?:先|重新)?登录|登录.{0,6}(?:失效|过期|超时)|(?:token|cookie|session|会话).{0,20}(?:失效|过期|expired|invalid)|not\s+(?:logged|authenticated)|unauthenticated|login\s+(?:expired|required)/i.test(message);
+      const code = response.status >= 500 ? 'UPSTREAM_HTTP' : expired ? 'SCHOOL_AUTH' : Number(json?.code) === 403 ? 'SCHOOL_ACCESS' : 'UPSTREAM_REJECTED';
+      throw schoolError(message, expired ? 401 : 502, code);
     }
     return json;
   }
   async session() {
     const res = await this.call(ROOT + 'tryLoginUserInfo', { method: 'POST', query: { priority: 1 }, login: true });
-    must(res.meta?.success === true && res.data?.userId && res.data?.tokenId,
-      '未获取到学校登录状态，请重新登录原平台并更新 Cookie。', 401, 'SCHOOL_AUTH');
+    if (!(res.meta?.success === true && res.data?.userId && res.data?.tokenId))
+      throw schoolError('登录接口没有返回有效的账号和 Token，请重新登录学校并更新 Cookie。', 401, 'SCHOOL_AUTH');
     const d = res.data;
     must(!this.account.userId || String(d.userId) === this.account.userId, '登录账号发生变化，请在Loon 脚本参数中更新 Cookie。', 409);
     Object.assign(this.account, { userId: String(d.userId), authorization: d.tokenId, name: d.userName || d.userNickname || this.account.name,
@@ -456,11 +542,11 @@ class SchoolClient {
     must(venue, '请选择当前账号可预约的场地。');
     const qualification = await this.call(ROOT + 'api/sm-qualification/openapi/qualifications/checkOne',
       { query: { zgid: this.account.processId, id: this.account.userId } });
-    must(String(qualification.data?.zt) === '1', '学校返回当前账号不具备申请资格，请在原平台核对。', 409);
+    if (String(qualification.data?.zt) !== '1') throw schoolError('学校返回当前账号不具备申请资格，请在原平台核对。', 409, 'SCHOOL_QUALIFICATION');
     const docUnid = randomUUID().toUpperCase();
     const form = await this.processForm(docUnid);
     must(form && form.isNewDocFlag === 'true' && form.currentNodeId, '学校的申请流程结构发生变化，请在原平台核对。', 502);
-    must(!form.applyLimitMsg, plainText(form.applyLimitMsg) || '当前申请受限。', 409, 'SCHOOL_LIMIT');
+    if (form.applyLimitMsg) throw schoolError(plainText(form.applyLimitMsg) || '当前申请受限。', 409, 'SCHOOL_LIMIT');
     const params = (await this.call(ROOT + 'api/sm-bpm-expansion/processdefine/getProcessFormParams',
       { query: { lcid: this.account.processId, lcsqid: docUnid, bpmjdid: form.currentNodeId, isNewDocFlag: 'true', personId: '' } })).data;
     const apply = params?.processApplyInfo;
@@ -485,7 +571,7 @@ class SchoolClient {
   async checkLimit(ctx) {
     const res = await this.call(ROOT + 'api/sm-bpm-expansion/processdefine/checkApplyLimit',
       { method: 'POST', body: { processApplyInfo: ctx.params.processApplyInfo, spzt: '1' } });
-    must(res.data?.code === 0, plainText(res.data?.msg) || '学校限制了本次申请。', 409, 'SCHOOL_LIMIT');
+    if (res.data?.code !== 0) throw schoolError(plainText(res.data?.msg) || '学校限制了本次申请。', 409, 'SCHOOL_LIMIT');
   }
   async nextApproval(ctx) {
     let nodes;
@@ -503,16 +589,33 @@ class SchoolClient {
   }
   async verifyRecord(record) {
     must(record.userId === this.account.userId, '该记录不属于当前账号。');
-    const business = (await this.call(ROOT + 'api/yl-ground-facilities/openapi/' + encodeURIComponent(record.pkid) + '/getHdcdsqxxByPkid')).data;
-    const form = await this.processForm(record.id);
-    const saved = !!business;
-    const progressed = form?.isNewDocFlag === 'false' && !!form.currentNodeId && form.currentNodeId !== 'T10001';
+    let business, form, businessRequest, formRequest;
+    try {
+      business = (await this.call(ROOT + 'api/yl-ground-facilities/openapi/' + encodeURIComponent(record.pkid) + '/getHdcdsqxxByPkid')).data;
+      businessRequest = { ...lastRequest };
+      form = await this.processForm(record.id); formRequest = { ...lastRequest };
+    } catch (error) {
+      const diagnostic = problem(error, { phase: '提交后核对 · ' + diagnosticPhase });
+      return { checkedAt: new Date().toISOString(), diagnostic, message: diagnostic.reason };
+    }
+    const saved = !!business && typeof business === 'object' && !Array.isArray(business) && Object.keys(business).length > 0;
+    const existing = form?.isNewDocFlag === 'false' || form?.isNewDocFlag === false;
+    const progressed = existing && !!form.currentNodeId && form.currentNodeId !== 'T10001';
     const archived = form?.status === 'ARC';
-    return { checkedAt: new Date().toISOString(), saved, progressed, archived,
-      currentNode: form?.currentNodeName || '', upstreamStatus: form?.status || '',
-      message: archived ? '学校流程已归档，请以原平台的最终审批结论为准。'
-        : progressed ? `已进入${form.currentNodeName || '后续审批环节'}。`
-        : saved ? '已查到场地记录；当前流程状态请以原平台为准。' : '未查到场地记录，请到原平台核对。' };
+    const mismatch = (business?.pkid && String(business.pkid).toUpperCase() !== String(record.pkid).toUpperCase()) ||
+      (form?.docUnid && String(form.docUnid).toUpperCase() !== String(record.id).toUpperCase());
+    const evidence = { businessFound: saved, isNewDocFlag: form?.isNewDocFlag ?? '(缺失)',
+      currentNodeId: form?.currentNodeId || '(缺失)', currentNodeName: form?.currentNodeName || '(缺失)', status: form?.status || '(缺失)' };
+    let diagnostic = null;
+    if (mismatch) diagnostic = problem(null, { code: 'RECORD_MISMATCH', phase: '提交后核对', request: formRequest, evidence });
+    else if (!saved) diagnostic = problem(null, { code: 'RECORD_NOT_FOUND', phase: '提交后核对 · 回查场地记录',
+      reason: `场地回查接口返回${business == null ? '空值' : '空对象或不符合预期的数据'}；尚未确认本次申请已保存。`, request: businessRequest, evidence });
+    else if (!progressed && !archived) diagnostic = problem(null, {
+      code: form?.currentNodeId && form?.isNewDocFlag !== undefined ? 'WORKFLOW_NOT_ADVANCED' : 'VERIFY_FORMAT',
+      phase: '提交后核对 · 读取流程表单', reason: `场地记录已查到；流程当前显示“${plainText(form?.currentNodeName) || '未知环节'}”，尚未确认进入审批。`, request: formRequest, evidence });
+    return { checkedAt: new Date().toISOString(), saved: saved && !mismatch, progressed: progressed && !mismatch, archived: archived && !mismatch,
+      currentNode: form?.currentNodeName || '', upstreamStatus: form?.status || '', diagnostic,
+      message: diagnostic ? diagnostic.reason : archived ? '学校流程已归档，请以原平台的最终审批结论为准。' : `已进入${form.currentNodeName || '后续审批环节'}。` };
   }
 }
 
@@ -577,15 +680,19 @@ class BookingService {
           appId: ctx.form.appId || 'xgxt', currentNodeId: ctx.form.currentNodeId, currentNodeName: ctx.form.currentNodeName,
           isNewDocFlag: 'true', isFirstNodeFlag: ctx.form.isFirstNodeFlag, WF_CopyUserList: '', copyUserId: '',
           actionId: 'EndUserTask', auditTogether: '0', remarkSign: '' }, processApplyInfo: apply, isNewDocFlag: 'true', spzt: '1' } });
-      must(res.data?.code === 0, plainText(res.data?.msg) || '审批流程提交未确认成功。', 502, 'WORKFLOW_REJECTED');
+      if (res.data?.code !== 0) throw schoolError(plainText(res.data?.msg) || '审批流程提交未确认成功。', 502, 'WORKFLOW_REJECTED');
+      record.receipt = { status: lastRequest?.status, code: res.code, businessCode: res.data.code,
+        message: redactText(plainText(res.data.msg || res.message || '')), receivedAt: new Date().toISOString() };
       record.state = 'submitted'; record.stage = 'submitted'; record.message = `申请已提交，进入${approval.name || '审批环节'}。`;
       this.store.save();
     } catch (error) {
       record.state = 'uncertain'; record.message = `提交中断（${record.stage}）：${error.message} 请先核对学校记录。`;
+      record.diagnostic = problem(error, { phase: '提交中断 · ' + diagnosticPhase });
       this.store.save(); return { record, needsReview: true };
     }
     try { record.verification = await client.verifyRecord(record); } catch (error) {
-      record.verification = { checkedAt: new Date().toISOString(), message: `提交已成功，状态核对暂时失败：${error.message}` };
+      record.verification = { checkedAt: new Date().toISOString(), message: `接口已受理，状态核对失败：${error.message}`,
+        diagnostic: problem(error, { phase: '提交后核对 · ' + diagnosticPhase }) };
     }
     this.store.save(); return { record, needsReview: false };
   }
@@ -660,7 +767,7 @@ function configuration(input) {
   const cfg = { cookie: String(a.cookie || ''), action, date, group, daysAhead, bookingDate, preferredStart,
     venueId: String(a.venueId || '').trim(), phone: String(a.phone || '').trim(), notify: a.notify !== false && a.notify !== 'false',
     logDetail: a.logDetail === '摘要' ? '摘要' : '完整', settingSources, dates };
-  if (action !== 'settings') must(cfg.cookie.trim(), '凭证不能为空。请开启自动获取规则后登录并打开学校预约页面；也可在脚本参数填写 cookie 或运行 action=setup 保存。');
+  if (action !== 'settings') must(cfg.cookie.trim(), '凭证不能为空。请开启自动获取规则后登录并打开学校预约页面；也可在脚本参数填写 cookie 或运行 action=setup 保存。', 400, 'COOKIE_MISSING');
   return cfg;
 }
 function showConfiguration(cfg) {
@@ -781,10 +888,17 @@ function dateBatchSummary() {
   const { dates, results, currentDate } = dateBatch;
   const submitted = results.filter(r => r.status === 'submitted').length;
   const skipped = results.filter(r => r.status === 'skipped').length;
-  return `共 ${dates.length} 天；本次已提交 ${submitted} 天；跳过已提交 ${skipped} 天。\n` + dates.map(date => {
+  const pending = results.filter(r => ['unverified', 'uncertain'].includes(r.status)).length;
+  const failed = results.filter(r => r.status === 'failed').length;
+  const unavailable = results.filter(r => r.status === 'unavailable').length;
+  const warnings = results.filter(r => r.diagnostic?.severity === 'warning').length;
+  return `共 ${dates.length} 天；本次已确认提交 ${submitted} 天；跳过已提交 ${skipped} 天。\n待核对 ${pending} 天；无名额 ${unavailable} 天；未完成 ${failed} 天；未执行 ${dates.length - results.length} 天。\n` +
+    (warnings ? `其中 ${warnings} 天的回查有提示；这些日期已有成功提交回执，不等于预约失败。\n` : '') + dates.map(date => {
     const result = results.find(r => r.date === date);
     if (!result) return `${date}：${date === currentDate ? '执行未完成，请核对日志和学校记录' : '未执行'}`;
-    return `${date}：${result.title}${result.slot ? ' ' + result.slot : ''}${result.recordId ? '\n申请编号：' + result.recordId : ''}${result.reason ? '\n原因：' + result.reason : ''}`;
+    return `${date}：${result.title}${result.slot ? ' ' + result.slot : ''}${result.recordId ? '\n申请编号：' + result.recordId : ''}` +
+      (result.receipt && result.diagnostic ? '\n' + receiptText(result) : '') +
+      (result.diagnostic ? (result.diagnostic.severity === 'warning' ? '\n回查提示（不代表提交失败）：\n' : '\n') + diagnosticText(result.diagnostic) : result.reason ? '\n原因：' + result.reason : '');
   }).join('\n') + '\n已提交不代表审批通过，最终结果以学校原平台为准。';
 }
 async function runDateBatch(cfg, account, store, service, venue) {
@@ -806,16 +920,17 @@ async function runDateBatch(cfg, account, store, service, venue) {
       // Only a definite preflight rejection permits moving to another selected date.
       const canContinue = trace.writeRequests === writesBefore && error?.status === 409 &&
         ['SCHOOL_LIMIT', 'SLOT_TAKEN', 'SLOT_PAST'].includes(error.code);
-      outcome = { status: 'failed', title: '未完成预约', reason: sanitize(error.message || '未知错误'), stop: !canContinue };
+      outcome = { status: 'failed', title: '未完成预约', reason: sanitize(error.message || '未知错误'), diagnostic: problem(error), stop: !canContinue };
       logEvent('ERROR', 'BATCH_DATE_ERROR', { date, code: error.code, message: error.message, stop: outcome.stop });
     }
     if (done) return;
     dateBatch.results.push({ date, status: outcome.status, title: outcome.title, recordId: outcome.recordId,
-      slot: outcome.slot, reason: outcome.reason ? redactText(outcome.reason) : undefined });
+      slot: outcome.slot, reason: outcome.reason ? redactText(outcome.reason) : undefined, diagnostic: outcome.diagnostic, receipt: outcome.receipt });
     dateBatch.currentDate = null;
     logEvent('RESULT', 'BATCH_DATE_RESULT', { date, ...outcome });
     if (outcome.stop || ['uncertain', 'unverified'].includes(outcome.status)) {
-      dateBatch.stopReason = '遇到连接、登录或待核对的结果，已停止后续日期；请查看本次日志及学校记录。';
+      runDiagnostic = outcome.diagnostic || null;
+      dateBatch.stopReason = `${date}：${outcome.diagnostic?.title || outcome.title}，已停止后续日期。具体原因和处理建议见下方。`;
       break;
     }
   }
@@ -849,7 +964,8 @@ function calendarReply(status, body, html = false) {
 }
 function calendarResult(title, content) {
   // Return only reduced, redacted results. Credentials and raw school responses stay in Loon.
-  return calendarResponse(200, { title, content, batch: dateBatch ? safeValue(JSON.parse(JSON.stringify(dateBatch))) : null });
+  return calendarResponse(200, { title, content, diagnostic: runDiagnostic, authenticated: trace?.authenticated === true,
+    batch: dateBatch ? safeValue(JSON.parse(JSON.stringify(dateBatch))) : null });
 }
 function openCalendar() {
   done = true;
@@ -869,7 +985,8 @@ async function serveCalendar() {
         lastDate: new Date(Date.parse(chinaDate()) + 90 * 86400000).toISOString().slice(0, 10),
         maxDates: 30, hasCookie: !!(saved && typeof saved.cookie === 'string' && saved.cookie.trim()), groups: GROUPS });
     }
-    must(path === '/api/book', '页面不存在。', 404);
+    const checking = path === '/api/check';
+    must(path === '/api/book' || checking, '页面不存在。', 404);
     must(method === 'POST', '预约需要点击页面中的预约按钮。', 405);
     // A same-origin JSON POST plus a custom header rejects forms and cross-site fetches.
     // OPTIONS is deliberately rejected and no CORS headers are issued.
@@ -878,6 +995,14 @@ async function serveCalendar() {
     must(typeof $request.body === 'string' && $request.body.length <= 8192, '预约参数过长或缺失。');
     let input;
     try { input = JSON.parse($request.body); } catch { throw new AppError('预约参数不是有效 JSON。'); }
+    must(input && typeof input === 'object' && !Array.isArray(input), '请求参数格式不正确。');
+    if (checking) {
+      must(Object.keys(input).length === 0, '核对申请无需提供预约参数。');
+      calendarBooking = true; beginTrace();
+      setTimeout(() => finish('核对超时', '本次仅核对申请，没有重新提交。请查看学校原平台。'), 100000);
+      await main({ action: 'history', notify: false });
+      return;
+    }
     const allowed = ['dates', 'session', 'preferredStart', 'venueId', 'phone', 'notify', 'logDetail'];
     must(input && typeof input === 'object' && !Array.isArray(input) && Object.keys(input).every(k => allowed.includes(k)), '预约参数含不支持的字段。');
     must(Array.isArray(input.dates) && input.dates.length >= 1 && input.dates.length <= 30 &&
@@ -893,7 +1018,10 @@ async function serveCalendar() {
     await main(booking);
   } catch (error) {
     if (calendarBooking) reportError(error);
-    else calendarReply(error.status || 400, { error: sanitize(error.message || '无法打开预约日历。') });
+    else {
+      const diagnostic = problem(error);
+      calendarReply(error.status || 400, { error: diagnosticText(diagnostic), diagnostic });
+    }
   }
 }
 
@@ -957,6 +1085,7 @@ async function main(input) {
   logEvent('INFO', 'COOKIE_FIELDS', { hasSid: !!account.cookies.sid, hasBpmSid: !!account.cookies.BPM_SID });
   const client = new SchoolClient(account, { onChange: saveSession });
   await client.session();
+  if (trace) trace.authenticated = true;
   phase('获取账号锁');
   acquireLock(account.userId);
   const store = makeStore(account, saveSession);
@@ -966,24 +1095,44 @@ async function main(input) {
     const records = service.history().slice(0, 8);
     if (!records.length) return finish('暂无脚本预约记录', '这里只显示本脚本在此设备上的记录；网页或学校原平台的申请请到原平台查看。');
     const latest = records[0];
-    try { latest.verification = await client.verifyRecord(latest); store.save(); }
-    catch (error) { logEvent('WARN', '状态核对失败', error.message); }
-    return finish('最近预约记录', records.map(r => `${r.date} ${r.start}-${r.end} ${r.venueName}\n${r.state === 'submitted' ? '已提交（不代表审批通过）' : '待核对；已阻止自动重试'} · ${r.id}\n${r.verification?.message || r.message}`).join('\n\n'));
+    try {
+      latest.verification = await client.verifyRecord(latest);
+      if (isVerified(latest)) { latest.state = 'submitted'; latest.stage = 'submitted'; delete latest.diagnostic; }
+      store.save();
+    } catch (error) {
+      latest.verification = { diagnostic: problem(error), message: error.message };
+      logEvent('WARN', '状态核对失败', error.message);
+    }
+    runDiagnostic = isVerified(latest) ? null : recordDiagnostic(latest);
+    if (calendarBooking) return finish(isVerified(latest) ? '最近一条申请已核对' : submissionAccepted(latest) ? '已提交，回查状态仍有提示' : '最近一条申请仍待核对',
+      `${latest.date} ${latest.start}-${latest.end} ${latest.venueName}\n申请编号：${latest.id}\n` +
+      (submissionAccepted(latest) ? '提交接口已明确返回成功；回查提示不代表提交失败。\n' : '') +
+      (receiptText(latest) ? receiptText(latest) + '\n' : '') +
+      (runDiagnostic ? diagnosticText(runDiagnostic) : latest.verification.message) + '\n本次只查询状态，没有重新提交预约。最终审批以学校原平台为准。');
+    return finish('最近预约记录', records.map(r => `${r.date} ${r.start}-${r.end} ${r.venueName}\n${submissionAccepted(r) ? '已确认提交（不代表审批通过）' : '待核对；已阻止自动重试'} · ${r.id}\n${r.verification?.message || r.message}`).join('\n\n') +
+      (runDiagnostic ? '\n\n最近一条申请的诊断：\n' + diagnosticText(runDiagnostic) : ''));
   }
   await client.init();
   const venue = cfg.venueId ? account.venues.find(v => v.id === cfg.venueId) : account.venues.length === 1 ? account.venues[0] : null;
   if (!venue) return finish('请选择场地', '在脚本参数填写 venueId，可选场地：\n' + account.venues.map(v => `${v.name}：${v.id}`).join('\n'));
   if (cfg.dates) return runDateBatch(cfg, account, store, service, venue);
   const outcome = await bookOneDate(cfg, account, store, service, venue);
+  runDiagnostic = outcome.diagnostic || null;
   finish(outcome.title, outcome.message);
 }
 async function bookOneDate(cfg, account, store, service, venue) {
   const previous = matchingRecord(store.data.history, cfg, venue.id);
   if (cfg.action === 'book' && previous) {
     logEvent('WARN', 'DUPLICATE_SKIP', { recordId: previous.id, date: previous.date, group: previous.group, state: previous.state, stage: previous.stage });
-    return { status: previous.state === 'submitted' ? 'skipped' : 'uncertain', recordId: previous.id,
-      title: previous.state === 'submitted' ? '已提交，跳过重复预约' : '上次结果待核对',
-      message: `${cfg.date} ${cfg.group.name} ${venue.name}\n申请编号：${previous.id}\n${previous.state === 'submitted' ? '本设备已有该账号同场次的提交记录。最终审批以学校为准。' : '上次提交可能已到达学校，已停止自动重试。请在学校原平台核对。'}` };
+    const confirmed = submissionAccepted(previous);
+    const diagnostic = isVerified(previous) ? null : recordDiagnostic(previous);
+    return { status: confirmed ? 'skipped' : 'uncertain', recordId: previous.id, diagnostic,
+      receipt: previous.receipt, reason: diagnostic?.reason,
+      title: confirmed ? '已提交，跳过重复预约' : '上次结果待核对',
+      message: `${cfg.date} ${cfg.group.name} ${venue.name}\n申请编号：${previous.id}\n` +
+        (confirmed ? '本设备已有该账号同场次的成功提交回执，跳过重复预约。最终审批以学校为准。' +
+          (diagnostic ? '\n上次回查提示（不代表提交失败）：\n' + diagnosticText(diagnostic) : '') :
+          diagnosticText(diagnostic) + '\n上次提交可能已到达学校，已停止自动重试。请先核对最近一条申请。') };
   }
   const available = await service.availability(cfg.date, venue.id);
   const choices = available.slots.filter(s => s.group === cfg.group.id && s.available && slotIsFuture(cfg.date, s.start) && (!cfg.preferredStart || s.start === cfg.preferredStart))
@@ -1003,12 +1152,15 @@ async function bookOneDate(cfg, account, store, service, venue) {
   logEvent('INFO', 'BOOKING_RESULT', { id: result.record.id, state: result.record.state, stage: result.record.stage,
     needsReview: result.needsReview, verification: result.record.verification });
   if (result.needsReview) return { status: 'uncertain', title: '提交结果待核对', recordId: result.record.id,
-    message: summary + '\n' + result.record.message + '\n申请编号：' + result.record.id + '\n后续定时执行不会自动重复提交该场次。' };
+    diagnostic: recordDiagnostic(result.record), reason: result.record.message,
+    message: summary + '\n' + diagnosticText(recordDiagnostic(result.record)) + '\n申请编号：' + result.record.id + '\n后续定时执行不会自动重复提交该场次。' };
   const verification = result.record.verification;
-  const verified = verification?.saved && (verification.progressed || verification.archived);
-  return { status: verified ? 'submitted' : 'unverified', recordId: result.record.id, slot: `${selected.start}-${selected.end}`,
-    title: verified ? '预约申请已提交' : '接口已受理，状态待核对', message: summary + `\n预约点：${selected.start}-${selected.end}\n申请编号：${result.record.id}\n` +
-    result.record.message + '\n' + (result.record.verification?.message || '') + '\n最终审批以学校原平台为准。' };
+  const verified = isVerified(result.record), accepted = submissionAccepted(result.record);
+  const diagnostic = verified ? null : recordDiagnostic(result.record);
+  return { status: accepted ? 'submitted' : 'unverified', recordId: result.record.id, slot: `${selected.start}-${selected.end}`,
+    diagnostic, receipt: result.record.receipt, reason: diagnostic?.reason, stop: mustStopAfterVerification(diagnostic),
+    title: accepted ? '预约申请已提交' : '接口已受理，状态待核对', message: summary + `\n预约点：${selected.start}-${selected.end}\n申请编号：${result.record.id}\n` +
+    receiptText(result.record) + '\n' + (diagnostic ? (accepted ? '提交接口已明确返回成功；以下是回查提示，不代表提交失败。\n' : '') + diagnosticText(diagnostic) : verification?.message || '') + '\n最终审批以学校原平台为准。' };
 }
 if (isCalendarRequest()) {
   serveCalendar();

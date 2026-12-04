@@ -23,7 +23,8 @@ function calendarReply(status, body, html = false) {
 }
 function calendarResult(title, content) {
   // Return only reduced, redacted results. Credentials and raw school responses stay in Loon.
-  return calendarResponse(200, { title, content, batch: dateBatch ? safeValue(JSON.parse(JSON.stringify(dateBatch))) : null });
+  return calendarResponse(200, { title, content, diagnostic: runDiagnostic, authenticated: trace?.authenticated === true,
+    batch: dateBatch ? safeValue(JSON.parse(JSON.stringify(dateBatch))) : null });
 }
 function openCalendar() {
   done = true;
@@ -43,7 +44,8 @@ async function serveCalendar() {
         lastDate: new Date(Date.parse(chinaDate()) + 90 * 86400000).toISOString().slice(0, 10),
         maxDates: 30, hasCookie: !!(saved && typeof saved.cookie === 'string' && saved.cookie.trim()), groups: GROUPS });
     }
-    must(path === '/api/book', '页面不存在。', 404);
+    const checking = path === '/api/check';
+    must(path === '/api/book' || checking, '页面不存在。', 404);
     must(method === 'POST', '预约需要点击页面中的预约按钮。', 405);
     // A same-origin JSON POST plus a custom header rejects forms and cross-site fetches.
     // OPTIONS is deliberately rejected and no CORS headers are issued.
@@ -52,6 +54,14 @@ async function serveCalendar() {
     must(typeof $request.body === 'string' && $request.body.length <= 8192, '预约参数过长或缺失。');
     let input;
     try { input = JSON.parse($request.body); } catch { throw new AppError('预约参数不是有效 JSON。'); }
+    must(input && typeof input === 'object' && !Array.isArray(input), '请求参数格式不正确。');
+    if (checking) {
+      must(Object.keys(input).length === 0, '核对申请无需提供预约参数。');
+      calendarBooking = true; beginTrace();
+      setTimeout(() => finish('核对超时', '本次仅核对申请，没有重新提交。请查看学校原平台。'), 100000);
+      await main({ action: 'history', notify: false });
+      return;
+    }
     const allowed = ['dates', 'session', 'preferredStart', 'venueId', 'phone', 'notify', 'logDetail'];
     must(input && typeof input === 'object' && !Array.isArray(input) && Object.keys(input).every(k => allowed.includes(k)), '预约参数含不支持的字段。');
     must(Array.isArray(input.dates) && input.dates.length >= 1 && input.dates.length <= 30 &&
@@ -67,6 +77,9 @@ async function serveCalendar() {
     await main(booking);
   } catch (error) {
     if (calendarBooking) reportError(error);
-    else calendarReply(error.status || 400, { error: sanitize(error.message || '无法打开预约日历。') });
+    else {
+      const diagnostic = problem(error);
+      calendarReply(error.status || 400, { error: diagnosticText(diagnostic), diagnostic });
+    }
   }
 }

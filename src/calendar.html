@@ -35,6 +35,7 @@ dialog{padding:0;border:0;border-radius:26px;width:calc(100% - 24px);max-width:4
     </details>
   </section>
   <div class="footer"><button id="book" class="primary" disabled>请先选择日期</button><p class="hint">点击后提交预约申请；最终审批以学校为准。</p></div>
+  <button id="recheck" style="width:100%;margin-top:8px" disabled>核对最近一条申请（不重新提交）</button>
   <div id="resultPanel" class="card" aria-live="polite"></div>
   <p id="version" class="version">本机预约页面 · 请保持 Loon 开启</p>
 </main>
@@ -53,7 +54,7 @@ dialog{padding:0;border:0;border-radius:26px;width:calc(100% - 24px);max-width:4
   'use strict';
   const $ = id => document.getElementById(id);
   const storageKey = 'gymbook.calendar.v1';
-  let config, selected = new Set(), draft = new Set(), month = '', busy = false;
+  let config, selected = new Set(), draft = new Set(), month = '', busy = false, operation = 'book';
   const pad = n => String(n).padStart(2, '0');
   const monthOf = date => date.slice(0, 7);
   const sorted = values => [...values].sort();
@@ -74,7 +75,8 @@ dialog{padding:0;border:0;border-radius:26px;width:calc(100% - 24px);max-width:4
     $('emptyDates').hidden = selected.size > 0;
     $('chooseDates').firstElementChild.textContent = selected.size ? '已选 ' + selected.size + ' 天' : '选择日期';
     $('book').disabled = busy || !config?.hasCookie || !selected.size;
-    $('book').textContent = busy ? '正在逐日预约，请保持页面打开…' : selected.size ? '预约所选 ' + selected.size + ' 天' : '请先选择日期';
+    $('recheck').disabled = busy || !config?.hasCookie;
+    $('book').textContent = busy ? (operation === 'check' ? '正在核对申请，不重新提交…' : '正在逐日预约，请保持页面打开…') : selected.size ? '预约所选 ' + selected.size + ' 天' : '请先选择日期';
   }
   function moveMonth(delta) {
     const [y, m] = month.split('-').map(Number), date = new Date(Date.UTC(y, m - 1 + delta, 1));
@@ -134,29 +136,48 @@ dialog{padding:0;border:0;border-radius:26px;width:calc(100% - 24px);max-width:4
     if (payload.preferredStart && (!group || payload.preferredStart < group.start || payload.preferredStart >= group.end)) {
       message('具体入场时间必须在所选场次内。', true); return;
     }
+    await performRequest('/api/book', payload, '正在处理 ' + dates.length + ' 个日期，请保持页面和 Loon 开启。完成后会在这里逐日显示结果。');
+  });
+  $('recheck').addEventListener('click', () => {
+    if (busy || !config) return;
+    performRequest('/api/check', {}, '正在核对最近一条申请，只查询状态，不重新提交预约…');
+  });
+  async function performRequest(path, payload, progress) {
+    operation = path === '/api/check' ? 'check' : 'book';
     busy = true; updateSelection(); $('chooseDates').disabled = true;
     for (const input of $('options').querySelectorAll('input,select')) input.disabled = true;
-    message('正在处理 ' + dates.length + ' 个日期，请保持页面和 Loon 开启。完成后会在这里逐日显示结果。');
+    message(progress);
     try {
-      const response = await fetch('/api/book', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GymBook-UI': 'calendar' }, body: JSON.stringify(payload) });
-      const data = await response.json();
+      const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GymBook-UI': 'calendar' }, body: JSON.stringify(payload) });
+      let data;
+      try { data = await response.json(); }
+      catch { throw new Error('网页未收到 Loon 的完整 JSON 结果（HTTP ' + response.status + '）。请查看 Loon 运行日志。'); }
+      if (!data || typeof data !== 'object') throw new Error('Loon 返回的结果格式异常，请查看本次运行日志。');
+      if (data.diagnostic?.code === 'SCHOOL_AUTH') {
+        $('connection').classList.remove('ready');
+        $('connectionText').textContent = 'Cookie / 登录状态已失效：请重新登录学校并打开预约表单更新';
+      } else if (data.authenticated && !['SCHOOL_ACCESS', 'SCHOOL_REDIRECT'].includes(data.diagnostic?.code)) {
+        $('connection').classList.add('ready');
+        $('connectionText').textContent = '已连接 Loon · 本次学校登录校验已通过';
+      }
       if (!response.ok) throw new Error(data.error || '预约请求未被接受。');
       if (!data || typeof data.content !== 'string') throw new Error('未收到有效的预约结果。');
-      message(data.title + '\n\n' + data.content);
+      message(data.title + '\n\n' + data.content, !!data.diagnostic && data.diagnostic.severity !== 'warning');
     } catch (error) {
-      message(error.message + '\n若已开始预约，请先查看 Loon 本次日志和学校记录；页面不会自动重试。', true);
+      const detail = error instanceof TypeError ? '网页与 Loon 通信失败：' + error.message + '。这不能说明 Cookie 是否过期。' : error.message;
+      message(detail + '\n若已开始预约，请先点“核对最近一条申请”或查看学校记录；页面不会自动重试。', true);
     } finally {
       busy = false; $('chooseDates').disabled = false;
       for (const input of $('options').querySelectorAll('input,select')) input.disabled = false;
       updateSelection();
     }
-  });
+  }
   async function init() {
     try {
       config = await getConfig();
       if (!/^\d{4}-\d{2}-\d{2}$/.test(config.today) || !Array.isArray(config.groups)) throw new Error('Loon 页面版本不匹配，请更新插件。');
       $('connection').classList.toggle('ready', config.hasCookie);
-      $('connectionText').textContent = config.hasCookie ? '已连接 Loon · 已保存 Cookie' : '还没有 Cookie：请先登录并进入学校预约页面，再刷新此页';
+      $('connectionText').textContent = config.hasCookie ? '已连接 Loon · Cookie 已保存（有效性以接口检查为准）' : '还没有 Cookie：请先登录并进入学校预约页面，再刷新此页';
       $('version').textContent = 'GymBook v' + config.version + ' · 北京时间 · 本机预约页面';
       for (const group of config.groups) { const option = document.createElement('option'); option.value = group.id; option.textContent = group.name + ' · ' + group.start + '–' + group.end; $('session').append(option); }
       $('session').value = 'night';

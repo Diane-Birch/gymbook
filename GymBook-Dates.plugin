@@ -1,5 +1,5 @@
 #!name = GymBook · 按日期预约
-#!desc = v1.5.0 点击主页或在 Safari 打开 http://gymbook.test/。点“选择日期”弹出日历，可点选一天或多天，再一键预约并查看逐日结果。请保持 Loon 开启；Cookie 沿用自动获取的值。没有定时任务，不修改每日预约设置。
+#!desc = v1.5.1 修正已提交待审批被回查误判中止；显示具体错误、接口码和处理建议。支持只核对最近申请。点击主页或在 Safari 打开 http://gymbook.test/，用日历点选一天或多天后一键预约。Cookie 自动沿用；没有定时任务。
 #!author = GymBook
 #!homepage = http://gymbook.test/
 #!openUrl = http://gymbook.test/
@@ -14,9 +14,9 @@ gymbook.test = 203.0.113.1
 DOMAIN,gymbook.test,DIRECT
 
 [Script]
-request if ${url} ~= /^http:\/\/gymbook\.test(?::80)?(?:\/|$)/ then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.0", `{"action":"calendar"}`) with tag="GymBook · 预约日历页面", requires_body=true, timeout=420, debug=true
-response if ${url} ~= /^https:\/\/xg\.swfu\.edu\.cn\/ydxg\/api\/yl-ground-facilities\/openapi\/[A-Za-z0-9_-]+\/getInitDataSource(?:\?|$)/ then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.0", `{"action":"capture"}`) with tag="GymBook · 自动更新 Cookie", requires_body=true, timeout=10, debug=true
-generic then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.0", `{"action":"calendar"}`) with tag="GymBook · 打开预约日历", timeout=10, debug=true
+request if ${url} ~= /^http:\/\/gymbook\.test(?::80)?(?:\/|$)/ then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.1", `{"action":"calendar"}`) with tag="GymBook · 预约日历页面", requires_body=true, timeout=420, debug=true
+response if ${url} ~= /^https:\/\/xg\.swfu\.edu\.cn\/ydxg\/api\/yl-ground-facilities\/openapi\/[A-Za-z0-9_-]+\/getInitDataSource(?:\?|$)/ then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.1", `{"action":"capture"}`) with tag="GymBook · 自动更新 Cookie", requires_body=true, timeout=10, debug=true
+generic then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.1", `{"action":"calendar"}`) with tag="GymBook · 打开预约日历", timeout=10, debug=true
 
 [MitM]
 hostname = xg.swfu.edu.cn

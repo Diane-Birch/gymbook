@@ -88,7 +88,9 @@ function loonFetch(url, options) {
       if (parsed && parsed.data) {
         for (const value of [parsed.data.tokenId, parsed.data.authorization, parsed.data.sessionId]) rememberSecret(value);
       }
-      lastRequest = { id, method: options.method, path, label, state: 'responded', status, elapsedMs: Date.now() - start };
+      lastRequest = { id, method: options.method, path, label, state: 'responded', status, elapsedMs: Date.now() - start,
+        code: parsed?.code, businessCode: parsed?.data?.code,
+        upstreamMessage: redactText(plainText(parsed?.message || parsed?.meta?.message || parsed?.data?.msg || parsed?.msg || '')).slice(0, 500) };
       const rejected = status < 200 || status >= 300 || parsed?.meta?.success === false ||
         (parsed?.code !== undefined && Number(parsed.code) !== 200) ||
         (/(?:checkApplyLimit|saveProcessInfo)$/.test(path) && parsed?.data?.code !== 0);
@@ -100,6 +102,7 @@ function loonFetch(url, options) {
       logPayload(`#${id} RESPONSE_HEADERS`, response && response.headers || {});
       logPayload(`#${id} RESPONSE_BODY`, parsingError ? body : parsed);
       resolve({ status, ok: status >= 200 && status < 300,
+        loginPage: !!parsingError && /<(?:html|form)\b/i.test(String(body)) && /登录|sign[ -]?in|login/i.test(String(body)),
         headers: { getSetCookie: () => cookies },
         json: async () => {
           if (parsingError) throw parsingError;
@@ -151,6 +154,7 @@ function finish(title, message) {
   const content = sanitize(message + (dateBatch ? '\n\n' + dateBatchSummary() : ''));
   if (trace) {
     trace.state = 'finished'; trace.title = title; trace.finishedAt = new Date().toISOString();
+    trace.diagnostic = runDiagnostic;
   }
   logEvent('RESULT', 'RUN_RESULT · ' + title, { message: content, phase: diagnosticPhase,
     requestCount: trace ? trace.requests : requestNumber, writeRequestCount: trace ? trace.writeRequests : 0,

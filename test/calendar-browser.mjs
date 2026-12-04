@@ -8,8 +8,10 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 const html = fs.readFileSync(new URL('../src/calendar.html', import.meta.url), 'utf8');
 const requests = [];
+const checks = [];
+let checkResponse = { title: '最近一条申请已核对', content: '已进入班主任审批。\n本次只查询状态，没有重新提交预约。', diagnostic: null };
 let releaseBooking, responseMode = 'success';
-const config = { version: '1.5.0', today: '2026-12-05', lastDate: '2027-03-05', maxDates: 30, hasCookie: true,
+const config = { version: '1.5.1', today: '2026-12-05', lastDate: '2027-03-05', maxDates: 30, hasCookie: true,
   groups: [{ id: 'night', name: '晚间', start: '20:00', end: '21:50' }, { id: 'morning', name: '上午', start: '10:20', end: '12:00' }] };
 const server = http.createServer(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -17,6 +19,11 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Content-Type', req.url === '/' ? 'text/html; charset=utf-8' : 'application/json');
   if (req.url === '/') return res.end(html);
   if (req.url === '/api/config') return res.end(JSON.stringify(config));
+  if (req.url === '/api/check') {
+    const chunks = []; for await (const chunk of req) chunks.push(chunk);
+    checks.push(JSON.parse(Buffer.concat(chunks).toString()));
+    return res.end(JSON.stringify(checkResponse));
+  }
   if (req.url === '/api/book') {
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     requests.push(JSON.parse(Buffer.concat(chunks).toString()));
@@ -47,7 +54,11 @@ async function until(fn, label) {
 }
 function command(method, params = {}) {
   const id = ++nextId;
-  return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); socket.send(JSON.stringify({ id, method, params })); });
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error('CDP timeout: ' + method)); }, 12000);
+    pending.set(id, { resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } });
+    socket.send(JSON.stringify({ id, method, params }));
+  });
 }
 async function evaluate(expression) {
   const result = await command('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
@@ -113,6 +124,17 @@ try {
   assert.deepEqual(requests[1].dates, ['2027-01-03']);
   assert.match(await evaluate('document.getElementById("resultPanel").textContent'), /不会自动重试/);
   assert.equal(requests.length, 2);
+  await click('recheck'); await ready();
+  assert.deepEqual(checks, [{}]); assert.equal(requests.length, 2);
+  assert.match(await evaluate('document.getElementById("resultPanel").textContent'), /没有重新提交预约/);
+  checkResponse = { title: '请更新 Cookie', content: '问题：Cookie / 登录状态已失效\n接口：刷新登录\nHTTP：401\n处理建议：重新登录学校并进入预约表单', diagnostic: { code: 'SCHOOL_AUTH' } };
+  await click('recheck'); await ready();
+  assert.match(await evaluate('document.getElementById("connectionText").textContent'), /登录状态已失效/);
+  assert.match(await evaluate('document.getElementById("resultPanel").textContent'), /HTTP：401/);
+  assert.equal(await evaluate('document.querySelector("#resultPanel .error") !== null'), true);
+  assert.equal(requests.length, 2);
+  const diagnosticPreview = await command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+  fs.writeFileSync(new URL('../diagnostic-preview.local.png', import.meta.url), Buffer.from(diagnosticPreview.data, 'base64'));
   await command('Emulation.setDeviceMetricsOverride', { width: 320, height: 700, deviceScaleFactor: 1, mobile: true });
   await click('chooseDates');
   assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
@@ -124,9 +146,10 @@ try {
   config.hasCookie = false; await command('Page.reload');
   await until(() => evaluate('document.getElementById("connectionText")?.textContent.includes("还没有 Cookie")'), 'no Cookie status');
   assert.equal(await evaluate('document.getElementById("book").disabled'), true);
+  assert.equal(await evaluate('document.getElementById("recheck").disabled'), true);
   assert.match(await evaluate('document.getElementById("connectionText").textContent'), /还没有 Cookie/);
   assert.deepEqual(exceptions, []);
-  console.log('PASS: mobile calendar, multi/single dates, month boundaries, 30-day cap, cancel, persistence, validation, double click, result, disconnect, missing Cookie; no school requests.');
+  console.log('PASS: mobile calendar, multi/single dates, month boundaries, 30-day cap, cancel, persistence, validation, double click, result, disconnect, read-only check, explicit auth diagnostics, missing Cookie; no school requests.');
 } finally {
   if (socket?.readyState === 1) { try { await command('Browser.close'); } catch {} socket.close(); }
   browser.kill(); server.closeAllConnections(); server.close();

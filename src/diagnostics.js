@@ -110,10 +110,11 @@ function logPayload(label, value) {
 }
 function reportError(error) {
   const code = error && error.code || 'ERROR';
+  runDiagnostic = problem(error);
   logEvent('ERROR', 'RUN_ERROR', { code, phase: diagnosticPhase,
     lastRequest, message: error && error.message || String(error) });
   finish(code === 'SCHOOL_AUTH' ? '请更新 Cookie' : '执行未完成',
-    `阶段：${diagnosticPhase}\n${error && error.message || '未知错误'}\n已发起 ${trace ? trace.writeRequests : 0} 次写入请求；详情见运行日志。`);
+    diagnosticText(runDiagnostic) + `\n已发起 ${trace ? trace.writeRequests : 0} 次写入请求；完整请求和响应保留在本次 Loon 运行日志。`);
 }
 function showTraceHistory() {
   emitLog(`[GymBook v${VERSION}] 查看最近接口日志（不连接学校）`);

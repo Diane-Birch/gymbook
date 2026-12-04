@@ -14,10 +14,10 @@ class SchoolClient {
     let response;
     try {
       response = await this.transport(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), timeout: 20000 });
-    } catch { throw new AppError('连接学校系统超时或失败。若正在提交，请先核对记录，避免重复申请。', 502, 'UPSTREAM_NETWORK'); }
-    if ([301, 302, 303, 307, 308, 401, 403].includes(response.status)) {
-      throw new AppError('学校登录已失效或访问受限，请重新登录原平台，在Loon 脚本参数中更新 Cookie。', 401, 'SCHOOL_AUTH');
-    }
+    } catch { throw schoolError('连接学校系统超时或失败，未收到该接口响应。', 502, 'UPSTREAM_NETWORK'); }
+    if (response.status === 401) throw schoolError('学校返回 HTTP 401，登录状态已失效。', 401, 'SCHOOL_AUTH');
+    if (response.status === 403) throw schoolError('学校返回 HTTP 403，当前请求被拒绝访问。', 403, 'SCHOOL_ACCESS');
+    if ([301, 302, 303, 307, 308].includes(response.status)) throw schoolError('学校接口返回重定向，未取得预约接口数据。', 401, 'SCHOOL_REDIRECT');
     for (const raw of response.headers.getSetCookie?.() || []) {
       const pair = raw.split(';')[0]; const at = pair.indexOf('='); const name = pair.slice(0, at);
       if (at > 0 && ['sid', 'BPM_SID'].includes(name)) {
@@ -25,20 +25,26 @@ class SchoolClient {
       }
     }
     let json;
-    try { json = await response.json(); } catch { throw new AppError('学校未返回接口数据，登录可能已失效，请在Loon 脚本参数中更新 Cookie。', 502, 'SCHOOL_AUTH'); }
+    try { json = await response.json(); } catch {
+      const code = response.status >= 500 ? 'UPSTREAM_HTTP' : response.loginPage ? 'SCHOOL_REDIRECT' : 'UPSTREAM_FORMAT';
+      throw schoolError(`学校返回 HTTP ${response.status}，内容${response.loginPage ? '疑似登录页面' : '不是有效 JSON'}。`, 502, code);
+    }
+    if (!json || typeof json !== 'object' || Array.isArray(json)) throw schoolError('学校 JSON 响应不是预期的数据对象。', 502, 'UPSTREAM_FORMAT');
     this.onChange();
-    let message = plainText(json?.message || json?.meta?.message || '学校系统暂时未接受请求。').slice(0, 500);
+    let message = plainText(json?.message || json?.meta?.message || json?.msg || '学校系统暂时未接受请求。');
     for (const value of [a.authorization, ...Object.values(a.cookies)]) if (value) message = message.split(value).join('[已隐藏]');
+    message = redactText(message).slice(0, 500);
     if (!response.ok || json?.meta?.success === false || (json?.code !== undefined && Number(json.code) !== 200)) {
-      const expired = [401, 403].includes(Number(json?.code)) || /未登录|登录失效|登录超时|重新登录|token.*(?:失效|过期)/i.test(message);
-      throw new AppError(expired ? '学校登录已失效，请在Loon 脚本参数中更新 Cookie。' : message, expired ? 401 : 502, expired ? 'SCHOOL_AUTH' : 'UPSTREAM_REJECTED');
+      const expired = Number(json?.code) === 401 || /(?:未|没有|尚未)登[录陆]|(?:请|需要|必须)(?:先|重新)?登录|登录.{0,6}(?:失效|过期|超时)|(?:token|cookie|session|会话).{0,20}(?:失效|过期|expired|invalid)|not\s+(?:logged|authenticated)|unauthenticated|login\s+(?:expired|required)/i.test(message);
+      const code = response.status >= 500 ? 'UPSTREAM_HTTP' : expired ? 'SCHOOL_AUTH' : Number(json?.code) === 403 ? 'SCHOOL_ACCESS' : 'UPSTREAM_REJECTED';
+      throw schoolError(message, expired ? 401 : 502, code);
     }
     return json;
   }
   async session() {
     const res = await this.call(ROOT + 'tryLoginUserInfo', { method: 'POST', query: { priority: 1 }, login: true });
-    must(res.meta?.success === true && res.data?.userId && res.data?.tokenId,
-      '未获取到学校登录状态，请重新登录原平台并更新 Cookie。', 401, 'SCHOOL_AUTH');
+    if (!(res.meta?.success === true && res.data?.userId && res.data?.tokenId))
+      throw schoolError('登录接口没有返回有效的账号和 Token，请重新登录学校并更新 Cookie。', 401, 'SCHOOL_AUTH');
     const d = res.data;
     must(!this.account.userId || String(d.userId) === this.account.userId, '登录账号发生变化，请在Loon 脚本参数中更新 Cookie。', 409);
     Object.assign(this.account, { userId: String(d.userId), authorization: d.tokenId, name: d.userName || d.userNickname || this.account.name,
@@ -65,11 +71,11 @@ class SchoolClient {
     must(venue, '请选择当前账号可预约的场地。');
     const qualification = await this.call(ROOT + 'api/sm-qualification/openapi/qualifications/checkOne',
       { query: { zgid: this.account.processId, id: this.account.userId } });
-    must(String(qualification.data?.zt) === '1', '学校返回当前账号不具备申请资格，请在原平台核对。', 409);
+    if (String(qualification.data?.zt) !== '1') throw schoolError('学校返回当前账号不具备申请资格，请在原平台核对。', 409, 'SCHOOL_QUALIFICATION');
     const docUnid = randomUUID().toUpperCase();
     const form = await this.processForm(docUnid);
     must(form && form.isNewDocFlag === 'true' && form.currentNodeId, '学校的申请流程结构发生变化，请在原平台核对。', 502);
-    must(!form.applyLimitMsg, plainText(form.applyLimitMsg) || '当前申请受限。', 409, 'SCHOOL_LIMIT');
+    if (form.applyLimitMsg) throw schoolError(plainText(form.applyLimitMsg) || '当前申请受限。', 409, 'SCHOOL_LIMIT');
     const params = (await this.call(ROOT + 'api/sm-bpm-expansion/processdefine/getProcessFormParams',
       { query: { lcid: this.account.processId, lcsqid: docUnid, bpmjdid: form.currentNodeId, isNewDocFlag: 'true', personId: '' } })).data;
     const apply = params?.processApplyInfo;
@@ -94,7 +100,7 @@ class SchoolClient {
   async checkLimit(ctx) {
     const res = await this.call(ROOT + 'api/sm-bpm-expansion/processdefine/checkApplyLimit',
       { method: 'POST', body: { processApplyInfo: ctx.params.processApplyInfo, spzt: '1' } });
-    must(res.data?.code === 0, plainText(res.data?.msg) || '学校限制了本次申请。', 409, 'SCHOOL_LIMIT');
+    if (res.data?.code !== 0) throw schoolError(plainText(res.data?.msg) || '学校限制了本次申请。', 409, 'SCHOOL_LIMIT');
   }
   async nextApproval(ctx) {
     let nodes;
@@ -112,16 +118,33 @@ class SchoolClient {
   }
   async verifyRecord(record) {
     must(record.userId === this.account.userId, '该记录不属于当前账号。');
-    const business = (await this.call(ROOT + 'api/yl-ground-facilities/openapi/' + encodeURIComponent(record.pkid) + '/getHdcdsqxxByPkid')).data;
-    const form = await this.processForm(record.id);
-    const saved = !!business;
-    const progressed = form?.isNewDocFlag === 'false' && !!form.currentNodeId && form.currentNodeId !== 'T10001';
+    let business, form, businessRequest, formRequest;
+    try {
+      business = (await this.call(ROOT + 'api/yl-ground-facilities/openapi/' + encodeURIComponent(record.pkid) + '/getHdcdsqxxByPkid')).data;
+      businessRequest = { ...lastRequest };
+      form = await this.processForm(record.id); formRequest = { ...lastRequest };
+    } catch (error) {
+      const diagnostic = problem(error, { phase: '提交后核对 · ' + diagnosticPhase });
+      return { checkedAt: new Date().toISOString(), diagnostic, message: diagnostic.reason };
+    }
+    const saved = !!business && typeof business === 'object' && !Array.isArray(business) && Object.keys(business).length > 0;
+    const existing = form?.isNewDocFlag === 'false' || form?.isNewDocFlag === false;
+    const progressed = existing && !!form.currentNodeId && form.currentNodeId !== 'T10001';
     const archived = form?.status === 'ARC';
-    return { checkedAt: new Date().toISOString(), saved, progressed, archived,
-      currentNode: form?.currentNodeName || '', upstreamStatus: form?.status || '',
-      message: archived ? '学校流程已归档，请以原平台的最终审批结论为准。'
-        : progressed ? `已进入${form.currentNodeName || '后续审批环节'}。`
-        : saved ? '已查到场地记录；当前流程状态请以原平台为准。' : '未查到场地记录，请到原平台核对。' };
+    const mismatch = (business?.pkid && String(business.pkid).toUpperCase() !== String(record.pkid).toUpperCase()) ||
+      (form?.docUnid && String(form.docUnid).toUpperCase() !== String(record.id).toUpperCase());
+    const evidence = { businessFound: saved, isNewDocFlag: form?.isNewDocFlag ?? '(缺失)',
+      currentNodeId: form?.currentNodeId || '(缺失)', currentNodeName: form?.currentNodeName || '(缺失)', status: form?.status || '(缺失)' };
+    let diagnostic = null;
+    if (mismatch) diagnostic = problem(null, { code: 'RECORD_MISMATCH', phase: '提交后核对', request: formRequest, evidence });
+    else if (!saved) diagnostic = problem(null, { code: 'RECORD_NOT_FOUND', phase: '提交后核对 · 回查场地记录',
+      reason: `场地回查接口返回${business == null ? '空值' : '空对象或不符合预期的数据'}；尚未确认本次申请已保存。`, request: businessRequest, evidence });
+    else if (!progressed && !archived) diagnostic = problem(null, {
+      code: form?.currentNodeId && form?.isNewDocFlag !== undefined ? 'WORKFLOW_NOT_ADVANCED' : 'VERIFY_FORMAT',
+      phase: '提交后核对 · 读取流程表单', reason: `场地记录已查到；流程当前显示“${plainText(form?.currentNodeName) || '未知环节'}”，尚未确认进入审批。`, request: formRequest, evidence });
+    return { checkedAt: new Date().toISOString(), saved: saved && !mismatch, progressed: progressed && !mismatch, archived: archived && !mismatch,
+      currentNode: form?.currentNodeName || '', upstreamStatus: form?.status || '', diagnostic,
+      message: diagnostic ? diagnostic.reason : archived ? '学校流程已归档，请以原平台的最终审批结论为准。' : `已进入${form.currentNodeName || '后续审批环节'}。` };
   }
 }
 
@@ -186,15 +209,19 @@ class BookingService {
           appId: ctx.form.appId || 'xgxt', currentNodeId: ctx.form.currentNodeId, currentNodeName: ctx.form.currentNodeName,
           isNewDocFlag: 'true', isFirstNodeFlag: ctx.form.isFirstNodeFlag, WF_CopyUserList: '', copyUserId: '',
           actionId: 'EndUserTask', auditTogether: '0', remarkSign: '' }, processApplyInfo: apply, isNewDocFlag: 'true', spzt: '1' } });
-      must(res.data?.code === 0, plainText(res.data?.msg) || '审批流程提交未确认成功。', 502, 'WORKFLOW_REJECTED');
+      if (res.data?.code !== 0) throw schoolError(plainText(res.data?.msg) || '审批流程提交未确认成功。', 502, 'WORKFLOW_REJECTED');
+      record.receipt = { status: lastRequest?.status, code: res.code, businessCode: res.data.code,
+        message: redactText(plainText(res.data.msg || res.message || '')), receivedAt: new Date().toISOString() };
       record.state = 'submitted'; record.stage = 'submitted'; record.message = `申请已提交，进入${approval.name || '审批环节'}。`;
       this.store.save();
     } catch (error) {
       record.state = 'uncertain'; record.message = `提交中断（${record.stage}）：${error.message} 请先核对学校记录。`;
+      record.diagnostic = problem(error, { phase: '提交中断 · ' + diagnosticPhase });
       this.store.save(); return { record, needsReview: true };
     }
     try { record.verification = await client.verifyRecord(record); } catch (error) {
-      record.verification = { checkedAt: new Date().toISOString(), message: `提交已成功，状态核对暂时失败：${error.message}` };
+      record.verification = { checkedAt: new Date().toISOString(), message: `接口已受理，状态核对失败：${error.message}`,
+        diagnostic: problem(error, { phase: '提交后核对 · ' + diagnosticPhase }) };
     }
     this.store.save(); return { record, needsReview: false };
   }

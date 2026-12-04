@@ -15,9 +15,9 @@ const writes = r => r.calls.filter(c => /saveHdcdsq$|dynamic\/save\/all$|savePro
 const records = (r, user = USER) => JSON.parse(r.storage.get(PREFIX + 'history.' + user) || '[]');
 async function run({ args = {}, name = 'GymBook · 立即预约', now = '2026-12-02T23:40:00Z', storage = new Map(),
   failure, taken = false, expired = false, user = USER, advance, rejectToday = false, failStore, multipleVenues = false, rotate = false,
-  rawArgument, transform, httpContext = {}, consoleFailure = false, notificationFailure = false } = {}) {
+  rawArgument, transform, httpContext = {}, consoleFailure = false, notificationFailure = false, serverRecords = [] } = {}) {
   let current = Date.parse(now), slotReads = 0, doneCount = 0;
-  const savedBusinesses = new Set(), submittedDocs = new Set();
+  const savedBusinesses = new Set(serverRecords.map(r => r.pkid)), submittedDocs = new Set(serverRecords.map(r => r.id));
   const calls = [], logs = [], notifications = [], timers = [];
   class Clock extends Date { constructor(...a) { super(...(a.length ? a : [current])); } static now() { return current; } }
   let resolveDone;
@@ -224,7 +224,7 @@ test('invalid action fails before network requests', async () => {
 test('every request has a response, full payload log, duration and matching sequence number', async () => {
   const r = await run({ name: 'remote-file.js' });
   const text = r.logs.join('\n');
-  assert.match(text, /GymBook v1\.5\.0.*BOOT/);
+  assert.match(text, /GymBook v1\.5\.1.*BOOT/);
   assert.match(text, /RUN_START/); assert.match(text, /RUN_RESULT/);
   for (let i = 1; i <= r.calls.length; i++) {
     assert(text.includes(`#${i} REQUEST `)); assert(text.includes(`#${i} RESPONSE `));
@@ -287,12 +287,13 @@ test('business rejection code/message is logged even when HTTP is 200', async ()
   assert.match(r.logs.join('\n'), /"businessCode": 1/);
   assert.match(r.logs.join('\n'), /学校不开放当天申请/);
 });
-test('API acceptance without saved booking is reported as needing verification', async () => {
+test('explicit submission receipt is retained when readback is empty and shows the verification warning', async () => {
   const r = await run({ transform: (path, reply) => {
     if (path.endsWith('getHdcdsqxxByPkid')) reply.body = JSON.stringify({ code: 200, data: null });
   } });
   assert.equal(writes(r).length, 3);
-  assert.match(r.result.title, /状态待核对/);
+  assert.match(r.result.title, /预约申请已提交/); assert.match(r.result.content, /RECORD_NOT_FOUND/);
+  assert.match(r.result.content, /不代表提交失败/);
   assert.equal(records(r)[0].state, 'submitted');
 });
 test('logs entry reads retained logs without Cookie or contacting school and does not replace them', async () => {
@@ -592,7 +593,7 @@ test('native settings plugin has declared bindings, remote scripts and dynamic c
   assert.equal(entries.length, 3);
   for (const entry of entries) {
     assert.match(entry, /debug=true/);
-    assert.match(entry, /script\("https:\/\/raw.githubusercontent.com\/Diane-Birch\/gymbook\/main\/gymbook.js\?v=1.5.0"/);
+    assert.match(entry, /script\("https:\/\/raw.githubusercontent.com\/Diane-Birch\/gymbook\/main\/gymbook.js\?v=1.5.1"/);
   }
   const cron = entries.find(l => l.startsWith('cron'));
   assert.match(cron, /^cron \$\{cronExpression\}/);
@@ -758,6 +759,118 @@ async function runDates(bookingDates, options = {}, edits = {}) {
 }
 const bookedDates = r => writes(r).filter(c => c.path.endsWith('saveHdcdsq')).map(c => c.body.cdjysjdDTO[0].kssj.slice(0, 10));
 
+test('clear auth, access, redirect, HTTP and malformed response diagnostics preserve the failing endpoint', async () => {
+  const cases = [
+    [401, '{"code":401,"message":"登录已过期"}', 'SCHOOL_AUTH'],
+    [403, '{"code":403,"message":"访问受限"}', 'SCHOOL_ACCESS'],
+    [302, '<html>login</html>', 'SCHOOL_REDIRECT'],
+    [503, '<html>upstream unavailable</html>', 'UPSTREAM_HTTP'],
+    [200, '<html>unexpected error</html>', 'UPSTREAM_FORMAT'],
+    [200, '<html><form>请登录</form></html>', 'SCHOOL_REDIRECT'],
+    [200, 'null', 'UPSTREAM_FORMAT'],
+    [200, '{"meta":{"success":false,"message":"请先登录"}}', 'SCHOOL_AUTH']
+  ];
+  for (const [status, body, code] of cases) {
+    const r = await runCalendar({ dates: ['2026-12-06'] }, { transform(path, reply) {
+      if (path.endsWith('tryLoginUserInfo')) { reply.status = status; reply.body = body; }
+    } });
+    const data = JSON.parse(r.result.response.body);
+    assert.equal(data.diagnostic.code, code); assert.equal(data.diagnostic.request.status, status);
+    assert.match(data.diagnostic.request.path, /tryLoginUserInfo$/);
+    assert.match(data.content, /处理建议/); assert.equal(writes(r).length, 0);
+  }
+});
+
+test('network failures show no HTTP response instead of blaming Cookie', async () => {
+  const r = await runCalendar({ dates: ['2026-12-06'] }, { failure: 'tryLoginUserInfo' });
+  const data = JSON.parse(r.result.response.body);
+  assert.equal(data.diagnostic.code, 'UPSTREAM_NETWORK'); assert.match(data.content, /HTTP：未收到响应/);
+  assert.equal(writes(r).length, 0);
+});
+
+test('successful workflow receipt with a new-form readback books all eight dates and never resubmits on retry', async () => {
+  const dates = Array.from({ length: 8 }, (_, i) => '2026-12-' + String(6 + i).padStart(2, '0'));
+  const first = await runCalendar({ dates }, { transform(path, reply) {
+    if (path.endsWith('saveProcessInfo')) reply.body = JSON.stringify({ code: 200, data: { code: 0, msg: '文档成功给环节(班主任审批)进行处理!' } });
+    if (path.endsWith('form/json')) {
+      const json = JSON.parse(reply.body); json.data.isNewDocFlag = 'true'; json.data.currentNodeId = 'T10001'; json.data.currentNodeName = '申请'; reply.body = JSON.stringify(json);
+    }
+  } });
+  const result = JSON.parse(first.result.response.body);
+  assert.deepEqual(bookedDates(first), dates);
+  assert(result.batch.results.every(x => x.status === 'submitted' && x.diagnostic.code === 'WORKFLOW_NOT_ADVANCED'));
+  assert.match(result.content, /本次已确认提交 8 天/); assert.match(result.content, /不代表提交失败/);
+  assert.match(result.content, /学校提交原文：文档成功给环节/); assert.match(result.content, /"isNewDocFlag":"true"/);
+  const retry = await runCalendar({ dates }, { storage: first.storage });
+  assert.equal(writes(retry).length, 0); assert(JSON.parse(retry.result.response.body).batch.results.every(x => x.status === 'skipped'));
+});
+
+test('empty business readback is not presented as Cookie expiry and preserves its own HTTP metadata', async () => {
+  for (const value of [null, {}, []]) {
+    const r = await runCalendar({ dates: ['2026-12-06'] }, { transform(path, reply) {
+      if (path.endsWith('getHdcdsqxxByPkid')) reply.body = JSON.stringify({ code: 200, data: value });
+    } });
+    const data = JSON.parse(r.result.response.body), result = data.batch.results[0];
+    assert.equal(result.status, 'submitted'); assert.equal(result.diagnostic.code, 'RECORD_NOT_FOUND');
+    assert.match(result.diagnostic.request.path, /getHdcdsqxxByPkid$/); assert.equal(result.diagnostic.request.status, 200);
+    assert.equal(result.receipt.businessCode, 0); assert.match(data.content, /待核对 0 天/);
+  }
+});
+
+test('workflow business rejection preserves school message and stops after the first date', async () => {
+  const r = await runCalendar({ dates: ['2026-12-06', '2026-12-08'] }, { transform(path, reply) {
+    if (path.endsWith('saveProcessInfo')) reply.body = JSON.stringify({ code: 200, data: { code: 7, msg: '申请流程不可提交' } });
+  } });
+  const data = JSON.parse(r.result.response.body);
+  assert.equal(data.diagnostic.code, 'WORKFLOW_REJECTED'); assert.equal(data.diagnostic.request.status, 200);
+  assert.equal(data.diagnostic.request.businessCode, 7); assert.match(data.content, /申请流程不可提交/);
+  assert.match(data.content, /2026-12-08：未执行/); assert.equal(data.batch.results[0].status, 'uncertain');
+});
+
+test('login expiry during post-submit verification retains successful receipt and stops later dates with precise cause', async () => {
+  const r = await runCalendar({ dates: ['2026-12-06', '2026-12-08'] }, { transform(path, reply) {
+    if (path.endsWith('getHdcdsqxxByPkid')) { reply.status = 401; reply.body = JSON.stringify({ code: 401, message: '登录失效' }); }
+  } });
+  const data = JSON.parse(r.result.response.body);
+  assert.equal(data.diagnostic.code, 'SCHOOL_AUTH'); assert.equal(data.batch.results[0].status, 'submitted');
+  assert.match(data.content, /提交后核对/); assert.match(data.content, /2026-12-08：未执行/); assert.equal(writes(r).length, 3);
+});
+
+test('read-only calendar check recovers a verified uncertain journal without any booking writes', async () => {
+  const first = await runCalendar({ dates: ['2026-12-06'] }, { failure: 'saveProcessInfo' });
+  const record = records(first)[0];
+  const r = await run({ storage: first.storage, serverRecords: [record], rawArgument: { action: 'calendar' },
+    httpContext: calendarContext('/api/check', { method: 'POST', body: '{}' }), transform(path, reply) {
+      if (path.endsWith('form/json')) { const json = JSON.parse(reply.body); json.data.isNewDocFlag = false; reply.body = JSON.stringify(json); }
+    } });
+  const data = JSON.parse(r.result.response.body);
+  assert.equal(writes(r).length, 0); assert.equal(data.diagnostic, null); assert.match(data.content, /没有重新提交预约/);
+  assert.match(data.title, /已核对/); assert.equal(records(r)[0].state, 'submitted');
+});
+
+test('read-only check handles old v1.5 receipts, missing records and cross-site calls without new submissions', async () => {
+  const first = await runCalendar({ dates: ['2026-12-06'] });
+  const history = records(first); delete history[0].receipt; history[0].verification = { message: '已查到场地记录；当前流程状态请以原平台为准。' };
+  first.storage.set(PREFIX + 'history.' + USER, JSON.stringify(history));
+  const r = await run({ storage: first.storage, rawArgument: {}, httpContext: calendarContext('/api/check', { method: 'POST', body: '{}' }) });
+  const data = JSON.parse(r.result.response.body);
+  assert.equal(writes(r).length, 0); assert.match(data.title, /已提交/); assert.match(data.content, /RECORD_NOT_FOUND/);
+  const retry = await runCalendar({ dates: ['2026-12-06', '2026-12-08'] }, { storage: first.storage });
+  assert.deepEqual(bookedDates(retry), ['2026-12-08']);
+  for (const request of [{ method: 'GET' }, { method: 'POST', body: '{}', headers: { Origin: 'https://evil.example' } },
+    { method: 'POST', body: '{"action":"book"}' }]) {
+    const rejected = await run({ storage: first.storage, httpContext: calendarContext('/api/check', request) });
+    assert.equal(rejected.calls.length, 0); assert(rejected.result.response.status >= 400);
+  }
+});
+
+test('diagnostic responses redact credentials and phone numbers in school rejection messages', async () => {
+  const r = await runCalendar({ dates: ['2026-12-06'] }, { transform(path, reply) {
+    if (path.endsWith('saveProcessInfo')) reply.body = JSON.stringify({ code: 200, data: { code: 9, msg: '拒绝 sid=private-cookie; tokenId=private-token; 手机13800000000' } });
+  } });
+  for (const secret of ['private-cookie', 'private-token', '13800000000', 'refreshed-test-token']) assert(!r.result.response.body.includes(secret), secret);
+});
+
 function calendarContext(path = '/', { method = 'GET', headers = {}, body } = {}) {
   return { $request: { url: 'http://gymbook.test' + path, method, body,
     headers: { Origin: 'http://gymbook.test', 'Content-Type': 'application/json', 'X-GymBook-UI': 'calendar', ...headers } } };
@@ -866,7 +979,7 @@ test('multiple explicit dates are deduplicated, sorted and submitted with separa
   assert.equal(new Set(records(r).map(r => r.id)).size, 3);
   assert.equal(new Set(records(r).map(r => r.pkid)).size, 3);
   assert(records(r).every(r => r.state === 'submitted'));
-  assert.equal(r.notifications.length, 1); assert.match(r.result.content, /本次已提交 3 天/);
+  assert.equal(r.notifications.length, 1); assert.match(r.result.content, /本次已确认提交 3 天/);
 });
 
 test('all dates validate before networking and empty input never falls back to today', async () => {
@@ -940,7 +1053,7 @@ test('failed submission at any write stage stops remaining dates and retains ear
     } });
     assert.deepEqual(bookedDates(r), ['2026-12-04', '2026-12-06']);
     assert.equal(records(r)[0].state, 'submitted'); assert.equal(records(r)[1].state, 'uncertain');
-    assert.match(r.result.content, /2026-12-08：未执行/); assert.match(r.result.content, /本次已提交 1 天/);
+    assert.match(r.result.content, /2026-12-08：未执行/); assert.match(r.result.content, /本次已确认提交 1 天/);
     const retry = await runDates('2026-12-04,2026-12-06,2026-12-08', { storage: r.storage });
     assert.equal(writes(retry).length, 0); assert.match(retry.result.content, /上次结果待核对/);
   }
@@ -952,16 +1065,17 @@ test('login expiration mid-batch stops remaining dates and preserves partial res
       reply.status = 401; reply.body = JSON.stringify({ code: 401 });
     }
   } });
-  assert.deepEqual(bookedDates(r), ['2026-12-04']); assert.match(r.result.content, /登录已失效/);
+  assert.deepEqual(bookedDates(r), ['2026-12-04']); assert.match(r.result.content, /登录状态已失效/);
   assert.match(r.result.content, /2026-12-08：未执行/); assert.match(r.result.content, /2026-12-04：预约申请已提交/);
 });
 
-test('unverified submission and initial auth failure never proceed with later dates', async () => {
+test('explicit successful submission continues despite empty readback, while initial auth failure stops', async () => {
   const unverified = await runDates('2026-12-06,2026-12-08', { transform: (path, reply) => {
     if (path.endsWith('getHdcdsqxxByPkid')) reply.body = JSON.stringify({ code: 200, data: null });
   } });
-  assert.deepEqual(bookedDates(unverified), ['2026-12-06']);
-  assert.match(unverified.result.content, /状态待核对/); assert.match(unverified.result.content, /2026-12-08：未执行/);
+  assert.deepEqual(bookedDates(unverified), ['2026-12-06', '2026-12-08']);
+  assert.match(unverified.result.content, /回查提示/); assert.match(unverified.result.content, /本次已确认提交 2 天/);
+  assert.match(unverified.result.content, /RECORD_NOT_FOUND/);
   const expired = await runDates('2026-12-06,2026-12-08', { expired: true });
   assert.equal(writes(expired).length, 0); assert.match(expired.result.content, /2026-12-06：未执行/);
 });

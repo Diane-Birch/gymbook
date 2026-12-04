@@ -58,6 +58,7 @@ async function main(input) {
   logEvent('INFO', 'COOKIE_FIELDS', { hasSid: !!account.cookies.sid, hasBpmSid: !!account.cookies.BPM_SID });
   const client = new SchoolClient(account, { onChange: saveSession });
   await client.session();
+  if (trace) trace.authenticated = true;
   phase('获取账号锁');
   acquireLock(account.userId);
   const store = makeStore(account, saveSession);
@@ -67,24 +68,44 @@ async function main(input) {
     const records = service.history().slice(0, 8);
     if (!records.length) return finish('暂无脚本预约记录', '这里只显示本脚本在此设备上的记录；网页或学校原平台的申请请到原平台查看。');
     const latest = records[0];
-    try { latest.verification = await client.verifyRecord(latest); store.save(); }
-    catch (error) { logEvent('WARN', '状态核对失败', error.message); }
-    return finish('最近预约记录', records.map(r => `${r.date} ${r.start}-${r.end} ${r.venueName}\n${r.state === 'submitted' ? '已提交（不代表审批通过）' : '待核对；已阻止自动重试'} · ${r.id}\n${r.verification?.message || r.message}`).join('\n\n'));
+    try {
+      latest.verification = await client.verifyRecord(latest);
+      if (isVerified(latest)) { latest.state = 'submitted'; latest.stage = 'submitted'; delete latest.diagnostic; }
+      store.save();
+    } catch (error) {
+      latest.verification = { diagnostic: problem(error), message: error.message };
+      logEvent('WARN', '状态核对失败', error.message);
+    }
+    runDiagnostic = isVerified(latest) ? null : recordDiagnostic(latest);
+    if (calendarBooking) return finish(isVerified(latest) ? '最近一条申请已核对' : submissionAccepted(latest) ? '已提交，回查状态仍有提示' : '最近一条申请仍待核对',
+      `${latest.date} ${latest.start}-${latest.end} ${latest.venueName}\n申请编号：${latest.id}\n` +
+      (submissionAccepted(latest) ? '提交接口已明确返回成功；回查提示不代表提交失败。\n' : '') +
+      (receiptText(latest) ? receiptText(latest) + '\n' : '') +
+      (runDiagnostic ? diagnosticText(runDiagnostic) : latest.verification.message) + '\n本次只查询状态，没有重新提交预约。最终审批以学校原平台为准。');
+    return finish('最近预约记录', records.map(r => `${r.date} ${r.start}-${r.end} ${r.venueName}\n${submissionAccepted(r) ? '已确认提交（不代表审批通过）' : '待核对；已阻止自动重试'} · ${r.id}\n${r.verification?.message || r.message}`).join('\n\n') +
+      (runDiagnostic ? '\n\n最近一条申请的诊断：\n' + diagnosticText(runDiagnostic) : ''));
   }
   await client.init();
   const venue = cfg.venueId ? account.venues.find(v => v.id === cfg.venueId) : account.venues.length === 1 ? account.venues[0] : null;
   if (!venue) return finish('请选择场地', '在脚本参数填写 venueId，可选场地：\n' + account.venues.map(v => `${v.name}：${v.id}`).join('\n'));
   if (cfg.dates) return runDateBatch(cfg, account, store, service, venue);
   const outcome = await bookOneDate(cfg, account, store, service, venue);
+  runDiagnostic = outcome.diagnostic || null;
   finish(outcome.title, outcome.message);
 }
 async function bookOneDate(cfg, account, store, service, venue) {
   const previous = matchingRecord(store.data.history, cfg, venue.id);
   if (cfg.action === 'book' && previous) {
     logEvent('WARN', 'DUPLICATE_SKIP', { recordId: previous.id, date: previous.date, group: previous.group, state: previous.state, stage: previous.stage });
-    return { status: previous.state === 'submitted' ? 'skipped' : 'uncertain', recordId: previous.id,
-      title: previous.state === 'submitted' ? '已提交，跳过重复预约' : '上次结果待核对',
-      message: `${cfg.date} ${cfg.group.name} ${venue.name}\n申请编号：${previous.id}\n${previous.state === 'submitted' ? '本设备已有该账号同场次的提交记录。最终审批以学校为准。' : '上次提交可能已到达学校，已停止自动重试。请在学校原平台核对。'}` };
+    const confirmed = submissionAccepted(previous);
+    const diagnostic = isVerified(previous) ? null : recordDiagnostic(previous);
+    return { status: confirmed ? 'skipped' : 'uncertain', recordId: previous.id, diagnostic,
+      receipt: previous.receipt, reason: diagnostic?.reason,
+      title: confirmed ? '已提交，跳过重复预约' : '上次结果待核对',
+      message: `${cfg.date} ${cfg.group.name} ${venue.name}\n申请编号：${previous.id}\n` +
+        (confirmed ? '本设备已有该账号同场次的成功提交回执，跳过重复预约。最终审批以学校为准。' +
+          (diagnostic ? '\n上次回查提示（不代表提交失败）：\n' + diagnosticText(diagnostic) : '') :
+          diagnosticText(diagnostic) + '\n上次提交可能已到达学校，已停止自动重试。请先核对最近一条申请。') };
   }
   const available = await service.availability(cfg.date, venue.id);
   const choices = available.slots.filter(s => s.group === cfg.group.id && s.available && slotIsFuture(cfg.date, s.start) && (!cfg.preferredStart || s.start === cfg.preferredStart))
@@ -104,12 +125,15 @@ async function bookOneDate(cfg, account, store, service, venue) {
   logEvent('INFO', 'BOOKING_RESULT', { id: result.record.id, state: result.record.state, stage: result.record.stage,
     needsReview: result.needsReview, verification: result.record.verification });
   if (result.needsReview) return { status: 'uncertain', title: '提交结果待核对', recordId: result.record.id,
-    message: summary + '\n' + result.record.message + '\n申请编号：' + result.record.id + '\n后续定时执行不会自动重复提交该场次。' };
+    diagnostic: recordDiagnostic(result.record), reason: result.record.message,
+    message: summary + '\n' + diagnosticText(recordDiagnostic(result.record)) + '\n申请编号：' + result.record.id + '\n后续定时执行不会自动重复提交该场次。' };
   const verification = result.record.verification;
-  const verified = verification?.saved && (verification.progressed || verification.archived);
-  return { status: verified ? 'submitted' : 'unverified', recordId: result.record.id, slot: `${selected.start}-${selected.end}`,
-    title: verified ? '预约申请已提交' : '接口已受理，状态待核对', message: summary + `\n预约点：${selected.start}-${selected.end}\n申请编号：${result.record.id}\n` +
-    result.record.message + '\n' + (result.record.verification?.message || '') + '\n最终审批以学校原平台为准。' };
+  const verified = isVerified(result.record), accepted = submissionAccepted(result.record);
+  const diagnostic = verified ? null : recordDiagnostic(result.record);
+  return { status: accepted ? 'submitted' : 'unverified', recordId: result.record.id, slot: `${selected.start}-${selected.end}`,
+    diagnostic, receipt: result.record.receipt, reason: diagnostic?.reason, stop: mustStopAfterVerification(diagnostic),
+    title: accepted ? '预约申请已提交' : '接口已受理，状态待核对', message: summary + `\n预约点：${selected.start}-${selected.end}\n申请编号：${result.record.id}\n` +
+    receiptText(result.record) + '\n' + (diagnostic ? (accepted ? '提交接口已明确返回成功；以下是回查提示，不代表提交失败。\n' : '') + diagnosticText(diagnostic) : verification?.message || '') + '\n最终审批以学校原平台为准。' };
 }
 if (isCalendarRequest()) {
   serveCalendar();
