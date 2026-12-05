@@ -36,6 +36,9 @@ function dateBatchSummary() {
   }).join('\n') + '\n已提交不代表审批通过，最终结果以学校原平台为准。';
 }
 async function runDateBatch(cfg, account, store, service, venue) {
+  dateBatch.details = { venueName: venue.name, sessionName: cfg.group.name,
+    sessionStart: cfg.group.start, sessionEnd: cfg.group.end, preferredStart: cfg.preferredStart || '' };
+  saveBatchProgress();
   for (const date of cfg.dates) {
     if (done) return;
     // Leave time for final journaling and the Loon execution timeout.

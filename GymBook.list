@@ -1,11 +1,11 @@
-# GymBook 1.5.2 — Loon 3.5.1 (983)+
+# GymBook 1.6.0 — Loon 3.5.1 (983)+
 # One JS. Enable MitM for this hostname, then log in and open the school booking page.
 # Cookie capture only observes a successful response; it does not submit a booking.
 # Cron uses device timezone. 08:00 is an example, not a school release-time guarantee.
-response if ${url} ~= /^https:\/\/xg\.swfu\.edu\.cn\/ydxg\/api\/yl-ground-facilities\/openapi\/[A-Za-z0-9_-]+\/getInitDataSource(?:\?|$)/ then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.2", `{"action":"capture"}`) with tag="GymBook · 自动更新 Cookie", requires_body=true, timeout=10, debug=true
-cron "0 8 * * *" then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.2", `{"action":"book"}`) with tag="GymBook · 每日预约", timeout=420, debug=true
-generic then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.2", `{"action":"query"}`) with tag="GymBook · 查询", timeout=420, debug=true
-generic then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.2", `{"action":"history"}`) with tag="GymBook · 预约记录", timeout=420, debug=true
-generic then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.2", `{"action":"logs"}`) with tag="GymBook · 接口日志", timeout=60, debug=true
+response if ${url} ~= /^https:\/\/xg\.swfu\.edu\.cn\/ydxg\/api\/yl-ground-facilities\/openapi\/[A-Za-z0-9_-]+\/getInitDataSource(?:\?|$)/ then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.6.0", `{"action":"capture"}`) with tag="GymBook · 自动更新 Cookie", requires_body=true, timeout=10, debug=true
+cron "0 8 * * *" then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.6.0", `{"action":"book"}`) with tag="GymBook · 每日预约", timeout=420, debug=true
+generic then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.6.0", `{"action":"query"}`) with tag="GymBook · 查询", timeout=420, debug=true
+generic then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.6.0", `{"action":"history"}`) with tag="GymBook · 预约记录", timeout=420, debug=true
+generic then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.6.0", `{"action":"logs"}`) with tag="GymBook · 接口日志", timeout=60, debug=true
 
 hostname = xg.swfu.edu.cn

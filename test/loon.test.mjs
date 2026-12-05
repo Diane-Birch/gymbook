@@ -224,7 +224,7 @@ test('invalid action fails before network requests', async () => {
 test('every request has a response, full payload log, duration and matching sequence number', async () => {
   const r = await run({ name: 'remote-file.js' });
   const text = r.logs.join('\n');
-  assert.match(text, /GymBook v1\.5\.2.*BOOT/);
+  assert.match(text, /GymBook v1\.6\.0.*BOOT/);
   assert.match(text, /RUN_START/); assert.match(text, /RUN_RESULT/);
   for (let i = 1; i <= r.calls.length; i++) {
     assert(text.includes(`#${i} REQUEST `)); assert(text.includes(`#${i} RESPONSE `));
@@ -593,7 +593,7 @@ test('native settings plugin has declared bindings, remote scripts and dynamic c
   assert.equal(entries.length, 3);
   for (const entry of entries) {
     assert.match(entry, /debug=true/);
-    assert.match(entry, /script\("https:\/\/raw.githubusercontent.com\/Diane-Birch\/gymbook\/main\/gymbook.js\?v=1.5.2"/);
+    assert.match(entry, /script\("https:\/\/raw.githubusercontent.com\/Diane-Birch\/gymbook\/main\/gymbook.js\?v=1.6.0"/);
   }
   const cron = entries.find(l => l.startsWith('cron'));
   assert.match(cron, /^cron \$\{cronExpression\}/);
@@ -905,6 +905,7 @@ test('calendar books only clicked dates, shares duplicate protection and preserv
   assert.deepEqual(bookedDates(r), ['2026-12-06', '2026-12-08']);
   const data = JSON.parse(r.result.response.body);
   assert.equal(data.batch.results.length, 2); assert(data.batch.results.every(x => x.status === 'submitted'));
+  assert.deepEqual(data.batch.details, { venueName: '测试健身房', sessionName: '晚间', sessionStart: '20:00', sessionEnd: '21:50', preferredStart: '20:16' });
   assert.equal(storage.get(PREFIX + 'remoteSettings'), before);
   assert.match(r.logs.join('\n'), /BATCH_DATE_RESULT/);
   assert(!r.result.response.body.includes('test-session')); assert(!r.result.response.body.includes('refreshed-test-token'));

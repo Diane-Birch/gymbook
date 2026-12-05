@@ -1,5 +1,5 @@
 #!name = GymBook · 按日期预约
-#!desc = v1.5.2 逐日保存预约进度；网页断线或刷新后自动读取原批次结果，不会重新提交。保留具体错误提示和申请核对。点击主页或在 Safari 打开 http://gymbook.test/，在日历中点选一天或多天后一键预约。Cookie 自动沿用；没有定时任务。
+#!desc = v1.6.0 全新蓝橙运动界面：日期块多选、场次快捷切换、逐日进度和提交完成动画。保留断线恢复、具体错误与防重复提交。点击主页或在 Safari 打开 http://gymbook.test/ 使用。Cookie 自动沿用；没有定时任务。
 #!author = GymBook
 #!homepage = http://gymbook.test/
 #!openUrl = http://gymbook.test/
@@ -14,9 +14,9 @@ gymbook.test = 203.0.113.1
 DOMAIN,gymbook.test,DIRECT
 
 [Script]
-request if ${url} ~= /^http:\/\/gymbook\.test(?::80)?(?:\/|$)/ then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.2", `{"action":"calendar"}`) with tag="GymBook · 预约日历页面", requires_body=true, timeout=420, debug=true
-response if ${url} ~= /^https:\/\/xg\.swfu\.edu\.cn\/ydxg\/api\/yl-ground-facilities\/openapi\/[A-Za-z0-9_-]+\/getInitDataSource(?:\?|$)/ then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.2", `{"action":"capture"}`) with tag="GymBook · 自动更新 Cookie", requires_body=true, timeout=10, debug=true
-generic then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.2", `{"action":"calendar"}`) with tag="GymBook · 打开预约日历", timeout=10, debug=true
+request if ${url} ~= /^http:\/\/gymbook\.test(?::80)?(?:\/|$)/ then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.6.0", `{"action":"calendar"}`) with tag="GymBook · 预约日历页面", requires_body=true, timeout=420, debug=true
+response if ${url} ~= /^https:\/\/xg\.swfu\.edu\.cn\/ydxg\/api\/yl-ground-facilities\/openapi\/[A-Za-z0-9_-]+\/getInitDataSource(?:\?|$)/ then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.6.0", `{"action":"capture"}`) with tag="GymBook · 自动更新 Cookie", requires_body=true, timeout=10, debug=true
+generic then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.6.0", `{"action":"calendar"}`) with tag="GymBook · 打开预约日历", timeout=10, debug=true
 
 [MitM]
 hostname = xg.swfu.edu.cn
