@@ -151,7 +151,12 @@ function finish(title, message) {
   if (done) return;
   done = true;
   releaseLock();
-  const content = sanitize(message + (dateBatch ? '\n\n' + dateBatchSummary() : ''));
+  let content = sanitize(message + (dateBatch ? '\n\n' + dateBatchSummary() : ''));
+  try { saveBatchResult(title, content); }
+  catch (error) {
+    content += '\n\n本批结果保存失败（STORAGE），刷新后可能无法恢复完整结果。请保留本次通知并核对学校记录；不会自动重新提交。';
+    logEvent('ERROR', 'BATCH_RESULT_STORAGE_FAILED', error.message);
+  }
   if (trace) {
     trace.state = 'finished'; trace.title = title; trace.finishedAt = new Date().toISOString();
     trace.diagnostic = runDiagnostic;

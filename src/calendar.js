@@ -23,7 +23,7 @@ function calendarReply(status, body, html = false) {
 }
 function calendarResult(title, content) {
   // Return only reduced, redacted results. Credentials and raw school responses stay in Loon.
-  return calendarResponse(200, { title, content, diagnostic: runDiagnostic, authenticated: trace?.authenticated === true,
+  return calendarResponse(200, { ...(calendarBatch ? { ...batchView(calendarBatch), savedResult: false } : {}), title, content, diagnostic: runDiagnostic, authenticated: trace?.authenticated === true,
     batch: dateBatch ? safeValue(JSON.parse(JSON.stringify(dateBatch))) : null });
 }
 function openCalendar() {
@@ -45,7 +45,8 @@ async function serveCalendar() {
         maxDates: 30, hasCookie: !!(saved && typeof saved.cookie === 'string' && saved.cookie.trim()), groups: GROUPS });
     }
     const checking = path === '/api/check';
-    must(path === '/api/book' || checking, '页面不存在。', 404);
+    const reading = path === '/api/result';
+    must(path === '/api/book' || checking || reading, '页面不存在。', 404);
     must(method === 'POST', '预约需要点击页面中的预约按钮。', 405);
     // A same-origin JSON POST plus a custom header rejects forms and cross-site fetches.
     // OPTIONS is deliberately rejected and no CORS headers are issued.
@@ -55,6 +56,12 @@ async function serveCalendar() {
     let input;
     try { input = JSON.parse($request.body); } catch { throw new AppError('预约参数不是有效 JSON。'); }
     must(input && typeof input === 'object' && !Array.isArray(input), '请求参数格式不正确。');
+    if (reading) {
+      must(Object.keys(input).length === 1 && validBatchId(input.batchId), '请提供有效的批次编号。');
+      const saved = findCalendarBatch(input.batchId);
+      return calendarReply(200, saved ? batchView(saved) : { batchId: input.batchId, state: 'missing',
+        title: '尚未找到本批结果', content: '请求可能尚未被接收，或本机结果已被清理。不能据此判断预约失败；请检查 Loon 运行日志和学校记录。本页只读取结果，不会重新提交。' });
+    }
     if (checking) {
       must(Object.keys(input).length === 0, '核对申请无需提供预约参数。');
       calendarBooking = true; beginTrace();
@@ -62,15 +69,23 @@ async function serveCalendar() {
       await main({ action: 'history', notify: false });
       return;
     }
-    const allowed = ['dates', 'session', 'preferredStart', 'venueId', 'phone', 'notify', 'logDetail'];
+    const allowed = ['batchId', 'dates', 'session', 'preferredStart', 'venueId', 'phone', 'notify', 'logDetail'];
     must(input && typeof input === 'object' && !Array.isArray(input) && Object.keys(input).every(k => allowed.includes(k)), '预约参数含不支持的字段。');
+    const id = input.batchId === undefined ? Date.now() + '-' + randomUUID().replace(/-/g, '') : input.batchId;
+    must(validBatchId(id), '批次编号格式不正确。');
+    const existing = findCalendarBatch(id);
+    if (existing) {
+      must(existing.binding === batchBinding(input), '该批次编号已用于其他设置，未重新提交。请先读取原批次结果。', 409, 'BATCH_CONFLICT');
+      return calendarReply(200, batchView(existing));
+    }
     must(Array.isArray(input.dates) && input.dates.length >= 1 && input.dates.length <= 30 &&
       input.dates.every(d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)), '请在日历中选择 1 至 30 个日期。');
     for (const key of ['session', 'preferredStart', 'venueId', 'phone']) must(input[key] === undefined || typeof input[key] === 'string', '预约设置格式不正确。');
-    const { dates, ...options } = input;
+    const { dates, batchId, ...options } = input;
     const booking = { ...options, action: 'bookDates', bookingDates: dates.join(',') };
     // Validate the entire selection before starting any school calls.
     configuration(booking);
+    startCalendarBatch(id, input);
     calendarBooking = true;
     beginTrace();
     setTimeout(() => finish('执行超时', '本次执行已停止；如已开始提交，请先在学校原平台核对。'), 400000);

@@ -1,5 +1,5 @@
 #!name = GymBook · 预约设置
-#!desc = v1.5.1 手动操作精简为保存设置、立即预约、预约记录和接口日志。调整时间后，选择“保存并查看设置”并运行“运行所选操作”，将设置同步给旧脚本。本插件自己的预约任务直接读取页面参数。自动更新 Cookie；只保留一套定时任务。
+#!desc = v1.5.2 手动操作精简为保存设置、立即预约、预约记录和接口日志。调整时间后，选择“保存并查看设置”并运行“运行所选操作”，将设置同步给旧脚本。本插件自己的预约任务直接读取页面参数。自动更新 Cookie；只保留一套定时任务。
 #!author = GymBook
 #!homepage = https://github.com/Diane-Birch/gymbook
 #!loon_version = 3.5.1(983)
@@ -20,9 +20,9 @@ logDetail = select,"完整","摘要",tag=接口日志,desc=完整模式记录请
 manualAction = select,"保存并查看设置","立即预约","查看预约记录","查看接口日志",tag=手动操作,desc=选择后运行本插件的“运行所选操作”；改时间后先保存并查看设置；仅立即预约会提交
 
 [Script]
-response if ${url} ~= /^https:\/\/xg\.swfu\.edu\.cn\/ydxg\/api\/yl-ground-facilities\/openapi\/[A-Za-z0-9_-]+\/getInitDataSource(?:\?|$)/ then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.1", `{"action":"capture"}`) with tag="GymBook · 自动更新 Cookie", requires_body=true, timeout=10, debug=true
-cron ${cronExpression} then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.1", {${daysAhead}, ${bookingDate}, ${session}, ${preferredStart}, ${venueId}, ${phone}, ${notify}, ${logDetail}}) with enable=${enabled}, tag="GymBook · 定时预约", timeout=420, debug=true
-generic then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.1", {${manualAction}, ${daysAhead}, ${bookingDate}, ${session}, ${preferredStart}, ${venueId}, ${phone}, ${notify}, ${logDetail}}) with tag="GymBook · 运行所选操作", timeout=420, debug=true
+response if ${url} ~= /^https:\/\/xg\.swfu\.edu\.cn\/ydxg\/api\/yl-ground-facilities\/openapi\/[A-Za-z0-9_-]+\/getInitDataSource(?:\?|$)/ then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.2", `{"action":"capture"}`) with tag="GymBook · 自动更新 Cookie", requires_body=true, timeout=10, debug=true
+cron ${cronExpression} then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.2", {${daysAhead}, ${bookingDate}, ${session}, ${preferredStart}, ${venueId}, ${phone}, ${notify}, ${logDetail}}) with enable=${enabled}, tag="GymBook · 定时预约", timeout=420, debug=true
+generic then script("https://raw.githubusercontent.com/Diane-Birch/gymbook/main/gymbook.js?v=1.5.2", {${manualAction}, ${daysAhead}, ${bookingDate}, ${session}, ${preferredStart}, ${venueId}, ${phone}, ${notify}, ${logDetail}}) with tag="GymBook · 运行所选操作", timeout=420, debug=true
 
 [MitM]
 hostname = xg.swfu.edu.cn

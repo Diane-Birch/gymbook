@@ -224,7 +224,7 @@ test('invalid action fails before network requests', async () => {
 test('every request has a response, full payload log, duration and matching sequence number', async () => {
   const r = await run({ name: 'remote-file.js' });
   const text = r.logs.join('\n');
-  assert.match(text, /GymBook v1\.5\.1.*BOOT/);
+  assert.match(text, /GymBook v1\.5\.2.*BOOT/);
   assert.match(text, /RUN_START/); assert.match(text, /RUN_RESULT/);
   for (let i = 1; i <= r.calls.length; i++) {
     assert(text.includes(`#${i} REQUEST `)); assert(text.includes(`#${i} RESPONSE `));
@@ -593,7 +593,7 @@ test('native settings plugin has declared bindings, remote scripts and dynamic c
   assert.equal(entries.length, 3);
   for (const entry of entries) {
     assert.match(entry, /debug=true/);
-    assert.match(entry, /script\("https:\/\/raw.githubusercontent.com\/Diane-Birch\/gymbook\/main\/gymbook.js\?v=1.5.1"/);
+    assert.match(entry, /script\("https:\/\/raw.githubusercontent.com\/Diane-Birch\/gymbook\/main\/gymbook.js\?v=1.5.2"/);
   }
   const cron = entries.find(l => l.startsWith('cron'));
   assert.match(cron, /^cron \$\{cronExpression\}/);
@@ -962,6 +962,114 @@ test('date plugin opens a calendar, intercepts its exact local host, and has no 
   assert.match(datesPlugin, /gymbook\.test = 203\.0\.113\.1/);
   assert.match(datesPlugin, /generic .*"action":"calendar"/);
   assert(lines.some(l => l.startsWith('response ') && l.includes('requires_body=true')));
+});
+
+const batchId = suffix => Date.parse('2026-12-02T23:40:00Z') + '-' + String(suffix).padStart(32, '0');
+const batchRecord = (storage, id) => JSON.parse(storage.get(PREFIX + 'calendarBatch.' + id));
+async function readBatchResult(storage, id, options = {}, request = {}) {
+  return run({ ...options, storage, rawArgument: {}, httpContext: calendarContext('/api/result', {
+    method: 'POST', body: JSON.stringify({ batchId: id }), ...request }) });
+}
+test('durable batch can be recovered with no school calls after response loss and trace rotation', async () => {
+  const payload = { batchId: batchId(1), dates: ['2026-12-06', '2026-12-07'] };
+  const first = await runCalendar(payload);
+  assert.equal(batchRecord(first.storage, payload.batchId).state, 'finished');
+  for (let i = 0; i < 4; i++) await run({ storage: first.storage, args: { action: 'settings' } });
+  const recovered = await readBatchResult(first.storage, payload.batchId);
+  assert.equal(recovered.calls.length, 0); assert.equal(recovered.notifications.length, 0);
+  assert.deepEqual(JSON.parse(recovered.result.response.body), { ...JSON.parse(first.result.response.body), savedResult: true });
+  for (const secret of ['capture-sid', 'capture-bpm', 'refreshed-test-token', '13800000000', 'binding', 'userId'])
+    assert(!recovered.result.response.body.includes(secret), secret);
+  assert.equal(recovered.result.response.headers['Cache-Control'], 'no-store');
+});
+test('running progress, same-ID replay and concurrent new batch do not perform more school requests', async () => {
+  const storage = (await run({ httpContext: bookingPage() })).storage;
+  const payload = { batchId: batchId(2), dates: ['2026-12-06', '2026-12-07'] };
+  const probes = []; let observed = false;
+  await runCalendar(payload, { storage, transform(path) {
+    const snap = batchRecord(storage, payload.batchId);
+    if (!observed && snap.batch?.results.length === 1 && snap.batch.currentDate === '2026-12-07') {
+      observed = true;
+      probes.push(readBatchResult(storage, payload.batchId));
+      probes.push(runCalendar(payload, { storage }));
+      probes.push(runCalendar({ ...payload, batchId: batchId(3) }, { storage }));
+    }
+  } });
+  assert(observed);
+  const [progress, replay, concurrent] = await Promise.all(probes);
+  for (const r of [progress, replay, concurrent]) assert.equal(r.calls.length, 0);
+  for (const r of [progress, replay]) {
+    const data = JSON.parse(r.result.response.body);
+    assert.equal(data.state, 'running'); assert.equal(data.batch.results.length, 1);
+    assert.equal(data.batch.results[0].status, 'submitted'); assert.equal(data.batch.currentDate, '2026-12-07');
+  }
+  assert.equal(concurrent.result.response.status, 409);
+});
+test('completed batch replay stays read-only even when selected dates are now in the past; changed input is rejected', async () => {
+  const payload = { batchId: batchId(4), dates: ['2026-12-06'] };
+  const first = await runCalendar(payload);
+  const replay = await runCalendar(payload, { storage: first.storage, now: '2026-12-08T00:00:00Z' });
+  assert.equal(replay.calls.length, 0); assert.equal(JSON.parse(replay.result.response.body).state, 'finished');
+  const mismatch = await runCalendar({ ...payload, dates: ['2026-12-07'] }, { storage: first.storage });
+  assert.equal(mismatch.calls.length, 0); assert.equal(mismatch.result.response.status, 409);
+});
+test('unknown, interrupted and expired IDs never replay writes or turn missing results into failures', async () => {
+  const storage = (await run({ httpContext: bookingPage() })).storage;
+  const missing = await readBatchResult(storage, batchId(5));
+  assert.equal(missing.calls.length, 0); assert.equal(JSON.parse(missing.result.response.body).state, 'missing');
+  const first = await runCalendar({ batchId: batchId(5), dates: ['2026-12-06', '2026-12-07'] }, { storage });
+  const saved = batchRecord(storage, batchId(5));
+  saved.state = 'running'; saved.batch.results.pop(); saved.batch.currentDate = '2026-12-07'; saved.content = '2026-12-06：预约申请已提交';
+  storage.set(PREFIX + 'calendarBatch.' + batchId(5), JSON.stringify(saved));
+  const interrupted = await readBatchResult(storage, batchId(5), { now: '2026-12-02T23:48:00Z' });
+  assert.equal(interrupted.calls.length, 0);
+  const data = JSON.parse(interrupted.result.response.body);
+  assert.equal(data.state, 'interrupted'); assert.match(data.content, /可能已提交/);
+  assert.equal(data.batch.results.length, 1);
+  const expired = await runCalendar({ batchId: batchId(6), dates: ['2026-12-06'] }, { storage: first.storage, now: '2026-12-02T23:52:00Z' });
+  assert.equal(expired.calls.length, 0); assert.equal(expired.result.response.status, 409);
+});
+test('batch results enforce same-origin JSON and account isolation, but allow refreshed Cookie for the same account', async () => {
+  const first = await runCalendar({ batchId: batchId(7), dates: ['2026-12-06'] });
+  for (const request of [{ method: 'GET' }, { method: 'OPTIONS' }, { headers: { Origin: 'https://evil.example' } },
+    { headers: { 'X-GymBook-UI': '' } }, { body: JSON.stringify({ batchId: '../session' }) }]) {
+    const r = await readBatchResult(first.storage, batchId(7), {}, request);
+    assert(r.result.response.status >= 400); assert.equal(r.calls.length, 0);
+    assert(!('Access-Control-Allow-Origin' in r.result.response.headers));
+  }
+  const settings = JSON.parse(first.storage.get(PREFIX + 'remoteSettings'));
+  settings.cookie = 'sid=renewed'; first.storage.set(PREFIX + 'remoteSettings', JSON.stringify(settings));
+  let r = await readBatchResult(first.storage, batchId(7));
+  assert.equal(r.result.response.status, 409); assert(!r.result.response.body.includes('预约申请已提交'));
+  first.storage.set(PREFIX + 'session', JSON.stringify({ sourceCookies: JSON.stringify({ sid: 'renewed' }), userId: USER }));
+  r = await readBatchResult(first.storage, batchId(7)); assert.equal(r.result.response.status, 200);
+  first.storage.set(PREFIX + 'session', JSON.stringify({ sourceCookies: JSON.stringify({ sid: 'renewed' }), userId: 'other-student' }));
+  r = await readBatchResult(first.storage, batchId(7)); assert.equal(r.result.response.status, 409); assert.equal(r.calls.length, 0);
+});
+test('progress storage failures stop later dates, and final storage failure never hides successful submissions', async () => {
+  const initial = await runCalendar({ batchId: batchId(8), dates: ['2026-12-06'] }, {
+    failStore: key => key.startsWith(PREFIX + 'calendarBatch.') });
+  assert.equal(initial.calls.length, 0); assert.equal(initial.result.response.status, 500);
+  const progress = await runCalendar({ batchId: batchId(9), dates: ['2026-12-06', '2026-12-07'] }, {
+    failStore: (key, value) => key.startsWith(PREFIX + 'calendarBatch.') && JSON.parse(value).state === 'running' && JSON.parse(value).batch?.results.length === 1 });
+  assert.deepEqual(bookedDates(progress), ['2026-12-06']);
+  const data = JSON.parse(progress.result.response.body);
+  assert.equal(data.diagnostic.code, 'STORAGE'); assert.equal(data.batch.results[0].status, 'submitted');
+  const final = await runCalendar({ batchId: batchId(10), dates: ['2026-12-06'] }, {
+    failStore: (key, value) => key.startsWith(PREFIX + 'calendarBatch.') && JSON.parse(value).state === 'finished' });
+  assert.equal(JSON.parse(final.result.response.body).batch.results[0].status, 'submitted');
+  assert.match(final.result.response.body, /结果保存失败/);
+});
+test('batch retention is bounded and cleanup never removes booking journals', async () => {
+  const storage = (await run({ httpContext: bookingPage() })).storage;
+  for (let i = 11; i < 21; i++) await runCalendar({ batchId: batchId(i), dates: ['2026-12-06'] }, { storage });
+  assert.equal([...storage.keys()].filter(k => k.startsWith(PREFIX + 'calendarBatch.')).length, 8);
+  assert.equal(JSON.parse(storage.get(PREFIX + 'calendarBatches')).length, 8);
+  assert.equal(records({ storage }).length, 1);
+  const old = await readBatchResult(storage, batchId(11));
+  assert.equal(JSON.parse(old.result.response.body).state, 'missing');
+  const replay = await runCalendar({ batchId: batchId(11), dates: ['2026-12-06'] }, { storage });
+  assert.equal(replay.calls.length, 0); assert.equal(replay.result.response.status, 409);
 });
 
 test('date plugin books one explicit future date and emits one final notification', async () => {

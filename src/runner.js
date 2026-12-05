@@ -59,6 +59,7 @@ async function main(input) {
   const client = new SchoolClient(account, { onChange: saveSession });
   await client.session();
   if (trace) trace.authenticated = true;
+  saveBatchProgress(account.userId);
   phase('获取账号锁');
   acquireLock(account.userId);
   const store = makeStore(account, saveSession);

@@ -15,6 +15,7 @@ function beginDateBatch(dates) {
   dateBatch = { dates, results: [], currentDate: null, stopReason: '' };
   if (trace) trace.batch = dateBatch;
   logEvent('INFO', 'BATCH_START', { dates, total: dates.length });
+  saveBatchProgress();
 }
 function dateBatchSummary() {
   if (!dateBatch) return '';
@@ -43,6 +44,7 @@ async function runDateBatch(cfg, account, store, service, venue) {
       break;
     }
     dateBatch.currentDate = date;
+    saveBatchProgress();
     phase('预约所选日期', { date, index: dateBatch.results.length + 1, total: cfg.dates.length });
     const writesBefore = trace.writeRequests;
     let outcome;
@@ -60,6 +62,7 @@ async function runDateBatch(cfg, account, store, service, venue) {
     dateBatch.results.push({ date, status: outcome.status, title: outcome.title, recordId: outcome.recordId,
       slot: outcome.slot, reason: outcome.reason ? redactText(outcome.reason) : undefined, diagnostic: outcome.diagnostic, receipt: outcome.receipt });
     dateBatch.currentDate = null;
+    saveBatchProgress();
     logEvent('RESULT', 'BATCH_DATE_RESULT', { date, ...outcome });
     if (outcome.stop || ['uncertain', 'unverified'].includes(outcome.status)) {
       runDiagnostic = outcome.diagnostic || null;

@@ -36,6 +36,7 @@ dialog{padding:0;border:0;border-radius:26px;width:calc(100% - 24px);max-width:4
   </section>
   <div class="footer"><button id="book" class="primary" disabled>请先选择日期</button><p class="hint">点击后提交预约申请；最终审批以学校为准。</p></div>
   <button id="recheck" style="width:100%;margin-top:8px" disabled>核对最近一条申请（不重新提交）</button>
+  <button id="recover" style="width:100%;margin-top:8px" hidden>读取本批结果（不重新提交）</button>
   <div id="resultPanel" class="card" aria-live="polite"></div>
   <p id="version" class="version">本机预约页面 · 请保持 Loon 开启</p>
 </main>
@@ -54,7 +55,9 @@ dialog{padding:0;border:0;border-radius:26px;width:calc(100% - 24px);max-width:4
   'use strict';
   const $ = id => document.getElementById(id);
   const storageKey = 'gymbook.calendar.v1';
+  const batchKey = 'gymbook.calendar.lastBatch.v1';
   let config, selected = new Set(), draft = new Set(), month = '', busy = false, operation = 'book';
+  let batchRef = null, watchToken = 0, pollTimer, pollFailures = 0, absentReads = 0, readingToken = null;
   const pad = n => String(n).padStart(2, '0');
   const monthOf = date => date.slice(0, 7);
   const sorted = values => [...values].sort();
@@ -76,7 +79,9 @@ dialog{padding:0;border:0;border-radius:26px;width:calc(100% - 24px);max-width:4
     $('chooseDates').firstElementChild.textContent = selected.size ? '已选 ' + selected.size + ' 天' : '选择日期';
     $('book').disabled = busy || !config?.hasCookie || !selected.size;
     $('recheck').disabled = busy || !config?.hasCookie;
-    $('book').textContent = busy ? (operation === 'check' ? '正在核对申请，不重新提交…' : '正在逐日预约，请保持页面打开…') : selected.size ? '预约所选 ' + selected.size + ' 天' : '请先选择日期';
+    $('book').textContent = busy ? (operation === 'check' ? '正在核对申请，不重新提交…' : '正在读取本批预约进度…') : selected.size ? '预约所选 ' + selected.size + ' 天' : '请先选择日期';
+    $('recover').hidden = !batchRef;
+    $('recover').disabled = busy;
   }
   function moveMonth(delta) {
     const [y, m] = month.split('-').map(Number), date = new Date(Date.UTC(y, m - 1 + delta, 1));
@@ -136,12 +141,115 @@ dialog{padding:0;border:0;border-radius:26px;width:calc(100% - 24px);max-width:4
     if (payload.preferredStart && (!group || payload.preferredStart < group.start || payload.preferredStart >= group.end)) {
       message('具体入场时间必须在所选场次内。', true); return;
     }
-    await performRequest('/api/book', payload, '正在处理 ' + dates.length + ' 个日期，请保持页面和 Loon 开启。完成后会在这里逐日显示结果。');
+    // Save the correlation ID BEFORE sending the one and only booking POST.
+    const bytes = new Uint8Array(16); crypto.getRandomValues(bytes);
+    const id = Date.now() + '-' + [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+    const ref = { id, expiresAt: Date.now() + 450000 };
+    try { localStorage.setItem(batchKey, JSON.stringify(ref)); }
+    catch { message('浏览器无法保存批次编号，请允许本站存储后再预约，以便断线后恢复结果。', true); return; }
+    batchRef = ref; operation = 'book'; pollFailures = 0; absentReads = 0;
+    const token = ++watchToken; setBusy(true);
+    message('正在处理 ' + dates.length + ' 个日期。每完成一天会在 Loon 保存结果，断线或刷新后自动读取同一批次。');
+    scheduleRead(token, 2000);
+    try {
+      const data = await postJSON('/api/book', { ...payload, batchId: id });
+      if (token !== watchToken) return;
+      if (data.state) showBatch(data, token);
+      else { showResult(data); stopWatching(); } // Cached old Loon JS: show its response honestly.
+    } catch (error) {
+      if (token !== watchToken) return;
+      if (error.definite) {
+        message(error.message, true); stopWatching();
+      } else {
+        message('网页连接中断，正在从 Loon 读取本批进度。这不代表预约失败，也不能据此判断 Cookie 过期。\n本页不会重新发送预约。');
+        scheduleRead(token, 0);
+      }
+    }
   });
   $('recheck').addEventListener('click', () => {
     if (busy || !config) return;
     performRequest('/api/check', {}, '正在核对最近一条申请，只查询状态，不重新提交预约…');
   });
+  function setBusy(value) {
+    busy = value; $('chooseDates').disabled = value;
+    for (const input of $('options').querySelectorAll('input,select')) input.disabled = value;
+    updateSelection();
+  }
+  async function postJSON(path, payload, timeout = 0) {
+    const controller = new AbortController();
+    const timer = timeout ? setTimeout(() => controller.abort(), timeout) : null;
+    try {
+      const response = await fetch(path, { method: 'POST', cache: 'no-store', signal: controller.signal,
+        headers: { 'Content-Type': 'application/json', 'X-GymBook-UI': 'calendar' }, body: JSON.stringify(payload) });
+      const data = await response.json();
+      if (!data || typeof data !== 'object') throw new Error('Loon 返回的结果格式异常。');
+      if (!response.ok) {
+        const error = new Error(data.error || 'Loon 未接受请求（HTTP ' + response.status + '）。');
+        error.definite = true; throw error;
+      }
+      return data;
+    } finally { if (timer) clearTimeout(timer); }
+  }
+  function showResult(data) {
+    if (typeof data.content !== 'string') throw new Error('未收到有效的预约结果。');
+    if (!data.savedResult && data.diagnostic?.code === 'SCHOOL_AUTH') {
+      $('connection').classList.remove('ready');
+      $('connectionText').textContent = 'Cookie / 登录状态已失效：请重新登录学校并打开预约表单更新';
+    } else if (!data.savedResult && data.authenticated && !['SCHOOL_ACCESS', 'SCHOOL_REDIRECT'].includes(data.diagnostic?.code)) {
+      $('connection').classList.add('ready');
+      $('connectionText').textContent = '已连接 Loon · 本次学校登录校验已通过';
+    }
+    message(data.title + '\n\n' + data.content, !!data.diagnostic && data.diagnostic.severity !== 'warning');
+  }
+  function stopWatching() {
+    clearTimeout(pollTimer); ++watchToken; setBusy(false);
+  }
+  function scheduleRead(token, delay = 2500) {
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(() => readBatch(token), delay);
+  }
+  function showBatch(data, token) {
+    if (token !== watchToken) return;
+    if (data.batchId !== batchRef?.id || !['running', 'finished', 'interrupted', 'missing'].includes(data.state)) throw new Error('批次结果不匹配，请更新插件后重新读取。');
+    if (data.state === 'missing' && Date.now() < batchRef.expiresAt && ++absentReads < 6) {
+      message('正在等待 Loon 保存本批结果，仅查询进度，不会再次提交预约。');
+      scheduleRead(token); return;
+    }
+    showResult(data);
+    if (data.state === 'running' && Date.now() <= batchRef.expiresAt) scheduleRead(token);
+    else {
+      if (data.state === 'running') message('暂未收到最终结果，请点“读取本批结果”或查看学校记录。已保存的进度：\n\n' + data.content);
+      stopWatching();
+    }
+  }
+  async function readBatch(token) {
+    if (token !== watchToken || !batchRef) return;
+    if (readingToken === token) return;
+    readingToken = token;
+    try {
+      const data = await postJSON('/api/result', { batchId: batchRef.id }, 10000);
+      if (token !== watchToken) return;
+      pollFailures = 0; showBatch(data, token);
+    } catch (error) {
+      if (token !== watchToken) return;
+      pollFailures++;
+      if (!error.definite && pollFailures < 5 && Date.now() <= batchRef.expiresAt) {
+        message('暂时无法读取本批结果，正在重新连接 Loon（' + pollFailures + '/5）。预约可能仍在执行；这里只重试读取结果，不重发预约。');
+        scheduleRead(token, Math.min(1000 * 2 ** pollFailures, 8000));
+      } else {
+        message((error.definite ? error.message : '暂时无法连接 Loon，结果尚未确认。') + '\n批次编号已保留。恢复 Loon 连接后刷新页面，或点“读取本批结果”；也可查看通知和学校记录。不会自动重新提交预约。', true);
+        stopWatching();
+      }
+    } finally { if (readingToken === token) readingToken = null; }
+  }
+  function recoverBatch() {
+    if (!batchRef || busy) return;
+    operation = 'book'; pollFailures = 0; absentReads = 0;
+    const token = ++watchToken; setBusy(true);
+    message('正在读取上次预约的进度和结果；不会创建新预约。');
+    readBatch(token);
+  }
+  $('recover').addEventListener('click', recoverBatch);
   async function performRequest(path, payload, progress) {
     operation = path === '/api/check' ? 'check' : 'book';
     busy = true; updateSelection(); $('chooseDates').disabled = true;
@@ -190,6 +298,11 @@ dialog{padding:0;border:0;border-radius:26px;width:calc(100% - 24px);max-width:4
         if (typeof saved.notify === 'boolean') $('notify').checked = saved.notify;
       } catch { /* Invalid browser preferences never affect Loon credentials. */ }
       $('chooseDates').disabled = false; $('session').disabled = false; updateSelection();
+      try {
+        const ref = JSON.parse(localStorage.getItem(batchKey) || 'null');
+        if (ref && /^\d{13}-[a-f0-9]{32}$/.test(ref.id) && Number.isFinite(ref.expiresAt)) batchRef = ref;
+      } catch {}
+      if (batchRef) recoverBatch();
     } catch (error) {
       $('connectionText').textContent = '未连接到 Loon';
       message('请开启 Loon、脚本和“按日期预约”插件，再刷新本页。\n' + error.message, true);
